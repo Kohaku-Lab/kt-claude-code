@@ -303,3 +303,74 @@ class ScriptedClient:
 
     async def disconnect(self) -> None:
         self.disconnected = True
+
+
+def _listed(
+    value, resolved, display, efforts=("low", "medium", "high", "xhigh", "max")
+):
+    entry = {
+        "value": value,
+        "resolvedModel": resolved,
+        "displayName": display,
+        "description": "",
+        "supportsAdaptiveThinking": True,
+    }
+    if efforts:
+        entry["supportsEffort"] = True
+        entry["supportedEffortLevels"] = list(efforts)
+    return entry
+
+
+# ``get_server_info()["models"]`` as a signed-in CLI reported it (2026-11).
+HANDSHAKE_MODELS = [
+    _listed("default", "claude-opus-5-5", "Default (recommended)"),
+    _listed("opus", "claude-opus-5-5", "Opus 5.5"),
+    _listed("claude-fable-5-2", "claude-fable-5-2", "Fable 5.2"),
+    _listed("sonnet", "claude-sonnet-5-5", "Sonnet 5.5"),
+    _listed("haiku", "claude-haiku-5-5", "Haiku 5.5"),
+    _listed("fable", "claude-fable-5-1", "Fable 5.1"),
+    _listed("claude-haiku-4-5-20251001", "claude-haiku-4-5-20251001", "Haiku 4.5", ()),
+    _listed("claude-sonnet-5", "claude-sonnet-5", "Sonnet 5"),
+    _listed("claude-opus-5", "claude-opus-5", "Opus 5"),
+    _listed("claude-opus-4-6", "claude-opus-4-6", "Opus 4.6", ("low", "high", "max")),
+    _listed("claude-mythos-5-1", "claude-mythos-5-1", "Mythos 5.1"),
+]
+
+
+class HandshakeClients:
+    """Stands in for ``ClaudeSDKClient`` in ``catalog``: answers the handshake only.
+
+    Each client reports ``models`` and ``account`` (or raises ``error`` on
+    connect); ``options`` records what every client was started with.
+    """
+
+    def __init__(
+        self,
+        models=None,
+        error: BaseException | None = None,
+        account: dict[str, Any] | None = None,
+    ):
+        self.models = HANDSHAKE_MODELS if models is None else models
+        self.error = error
+        self.account = account or {"apiProvider": "firstParty"}
+        self.options: list[Any] = []
+        self.closed = 0
+
+    def __call__(self, options: Any) -> "HandshakeClients":
+        self.options.append(options)
+        return self
+
+    async def __aenter__(self) -> "HandshakeClients":
+        if self.error is not None:
+            raise self.error
+        return self
+
+    async def __aexit__(self, *exc: Any) -> None:
+        self.closed += 1
+
+    async def get_server_info(self) -> dict[str, Any]:
+        return {
+            "models": [dict(m) for m in self.models],
+            "account": dict(self.account),
+            "pid": 1,
+        }

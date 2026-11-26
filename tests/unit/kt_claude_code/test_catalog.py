@@ -6,7 +6,18 @@ from pathlib import Path
 import pytest
 import yaml
 
-from kt_claude_code.catalog import CONTEXT_GROUP, presets_from_models
+from kt_claude_code import catalog
+from kt_claude_code.catalog import (
+    CONTEXT_GROUP,
+    catalog_models,
+    default_effort,
+    fetch_models,
+    fetch_server_info,
+    presets_from_models,
+    signed_out,
+)
+
+from tests.conftest import HANDSHAKE_MODELS, HandshakeClients
 
 ROOT = Path(__file__).resolve().parents[3]
 ALL_EFFORTS = ["low", "medium", "high", "xhigh", "max"]
@@ -101,6 +112,103 @@ class TestPresetsFromModels:
             assert set(preset["variation_groups"]) == {"context"}
 
 
+class TestCatalogModels:
+    def test_aliases_keep_the_alias_and_every_entry_yields_its_exact_id(self):
+        models = catalog_models(HANDSHAKE_MODELS)
+        assert [(m.model, m.alias) for m in models] == [
+            ("opus", True),
+            ("fable", True),
+            ("sonnet", True),
+            ("haiku", True),
+            ("claude-opus-5-5", False),
+            ("claude-opus-5", False),
+            ("claude-fable-5-2", False),
+            ("claude-fable-5-1", False),
+            ("claude-sonnet-5-5", False),
+            ("claude-sonnet-5", False),
+            ("claude-haiku-5-5", False),
+        ]
+
+    def test_names_come_from_the_exact_entry_else_the_version(self):
+        names = {m.model: m.name for m in catalog_models(HANDSHAKE_MODELS)}
+        assert names["opus"] == "Opus (newest)"
+        assert names["fable"] == "Fable (newest)"
+        # Listed under its own id: the CLI's display name.
+        assert names["claude-fable-5-2"] == "Fable 5.2"
+        # Reached only through ``default`` / ``opus``: never "Default (recommended)".
+        assert names["claude-opus-5-5"] == "Opus 5.5"
+
+    def test_efforts_follow_each_entry(self):
+        models = {m.model: m for m in catalog_models(HANDSHAKE_MODELS, min_major=4)}
+        assert models["opus"].efforts == tuple(ALL_EFFORTS)
+        assert models["claude-opus-4-6"].efforts == ("low", "high", "max")
+        assert all(isinstance(m.efforts, tuple) for m in models.values())
+
+    def test_preset_names_match_the_shipped_scheme(self):
+        names = [m.preset_name for m in catalog_models(HANDSHAKE_MODELS)]
+        assert names == [p["name"] for p in presets_from_models(HANDSHAKE_MODELS)]
+        assert names[0] == "claude-code-opus" and "claude-code-fable-5.2" in names
+
+    def test_default_effort_is_high_else_the_top_level(self):
+        assert default_effort(("low", "high", "max")) == "high"
+        assert default_effort(("low", "medium")) == "medium"
+
+    def test_an_empty_or_foreign_list_has_no_models(self):
+        assert catalog_models([]) == []
+        assert catalog_models([{"value": "default"}, {"value": "x-1"}]) == []
+
+
+class TestFetchModels:
+    async def test_reads_the_handshake_without_tools_or_settings(self, monkeypatch):
+        fake = HandshakeClients()
+        monkeypatch.setattr(catalog, "ClaudeSDKClient", fake)
+        models = await fetch_models("/some/cwd")
+        assert models == HANDSHAKE_MODELS
+        [options] = fake.options
+        assert options.cwd == "/some/cwd"
+        assert (options.tools, options.setting_sources) == ([], [])
+        assert fake.closed == 1
+
+    async def test_a_handshake_without_models_is_empty(self, monkeypatch):
+        monkeypatch.setattr(catalog, "ClaudeSDKClient", HandshakeClients(models=[]))
+        assert await fetch_models("/x") == []
+
+    async def test_server_info_is_the_whole_handshake(self, monkeypatch):
+        fake = HandshakeClients(account={"tokenSource": "none"})
+        monkeypatch.setattr(catalog, "ClaudeSDKClient", fake)
+        info = await fetch_server_info("/x")
+        assert info["models"] == HANDSHAKE_MODELS
+        assert signed_out(info)
+
+    async def test_no_handshake_answer_is_an_empty_dict(self, monkeypatch):
+        fake = HandshakeClients()
+        monkeypatch.setattr(catalog, "ClaudeSDKClient", fake)
+        monkeypatch.setattr(fake, "get_server_info", _none, raising=False)
+        assert await fetch_server_info("/x") == {}
+        assert await fetch_models("/x") == []
+
+
+async def _none():
+    return None
+
+
+class TestSignedOut:
+    @pytest.mark.parametrize(
+        ("account", "expected"),
+        [
+            ({"tokenSource": "none", "apiProvider": "firstParty"}, True),
+            ({"tokenSource": "none"}, True),
+            ({"apiProvider": "firstParty", "subscriptionType": "max"}, False),
+            ({"tokenSource": "ANTHROPIC_API_KEY"}, False),
+            ({"tokenSource": "none", "apiProvider": "bedrock"}, False),
+            (None, False),
+        ],
+    )
+    def test_only_a_first_party_cli_without_a_token(self, account, expected):
+        assert signed_out({"account": account}) is expected
+        assert signed_out({}) is False
+
+
 class TestSyncScript:
     @pytest.fixture
     def sync(self):
@@ -130,3 +238,9 @@ class TestSyncScript:
         text = (ROOT / "kohaku.yaml").read_text(encoding="utf-8")
         assert "&id" not in text
         assert yaml.safe_load(text)["llm_presets"]
+
+    def test_backend_opts_into_model_discovery(self):
+        manifest = yaml.safe_load((ROOT / "kohaku.yaml").read_text(encoding="utf-8"))
+        [backend] = manifest["llm_backends"]
+        assert backend["name"] == "claude-code"
+        assert backend["model_discovery"] is True

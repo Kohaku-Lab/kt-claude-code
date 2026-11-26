@@ -15,6 +15,7 @@ llm_backends:
     display_name: Claude Code (local sign-in)
     description: Uses the Claude Code CLI you signed in to yourself.
     credentials: external
+    model_discovery: true
 
 llm_presets:
 - name: claude-code-opus

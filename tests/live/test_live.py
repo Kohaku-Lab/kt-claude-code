@@ -5,6 +5,7 @@ usage (haiku, a few short steps) and are the alarm for CLI format changes.
 """
 
 import base64
+import importlib.util
 import os
 import struct
 import zlib
@@ -18,6 +19,8 @@ from kohakuterrarium.core.config.types import AgentConfig, InputConfig, OutputCo
 from kohakuterrarium.errors import LLMNotConfiguredError
 from kohakuterrarium.llm.base import ToolSchema
 
+from kt_claude_code.catalog import FAMILIES
+from kt_claude_code.discovery import ModelListCache, ModelListError, list_models
 from kt_claude_code.provider import ClaudeCodeProvider
 from kt_claude_code.workspace import Workspace
 
@@ -208,6 +211,34 @@ async def test_not_signed_in_is_a_typed_error(tmp_path, monkeypatch):
     provider = ClaudeCodeProvider(model=MODEL, workspace=Workspace(tmp_path / "ws"))
     with pytest.raises(LLMNotConfiguredError, match="/login"):
         await _step(provider, [{"role": "user", "content": "hi"}])
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("kohakuterrarium.llm.discovery") is None,
+    reason="KohakuTerrarium without model discovery",
+)
+async def test_model_list_from_the_handshake(isolated_homes):
+    models = await ClaudeCodeProvider.discover_models(None)
+    ids = [m.id for m in models]
+    # Aliases first, then exact ids; each takes the effort levels it reports.
+    assert set(ids[:2]) <= set(FAMILIES) and {"opus", "sonnet", "haiku"} <= set(ids)
+    assert any(i.startswith("claude-") for i in ids)
+    assert all(m.name and m.reasoning_levels for m in models)
+    assert all(m.max_context == 1_000_000 for m in models)
+    # The handshake ran in the provider's own working directory.
+    workspace = isolated_homes / "kt" / "claude-code" / "workspace"
+    assert workspace.is_dir()
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("kohakuterrarium.llm.discovery") is None,
+    reason="KohakuTerrarium without model discovery",
+)
+async def test_model_list_when_signed_out_is_a_clear_error(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "empty-config"))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "")
+    with pytest.raises(ModelListError, match="/login"):
+        await list_models(str(tmp_path), ModelListCache())
 
 
 def test_doctor_reports_sign_in():

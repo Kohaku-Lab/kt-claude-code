@@ -4,6 +4,8 @@ Only the SDK client is scripted; KT's installer, profile resolution, agent
 loop, tool execution, model switching, doctor and uninstall all run for real.
 """
 
+import dataclasses
+import importlib.util
 from pathlib import Path
 
 import pytest
@@ -18,9 +20,18 @@ from kohakuterrarium.llm.profiles.resolve import resolve_controller_llm
 from kohakuterrarium.packages.install import install_package, uninstall_package
 from kohakuterrarium.studio.identity.api_keys import list_keys_payload
 
+from kt_claude_code import catalog
 from kt_claude_code import provider as provider_mod
 
-from tests.conftest import ScriptedClients, message, result, text_events, tool_events
+from tests.conftest import (
+    HANDSHAKE_MODELS,
+    HandshakeClients,
+    ScriptedClients,
+    message,
+    result,
+    text_events,
+    tool_events,
+)
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[2]
 
@@ -47,6 +58,8 @@ async def test_install_select_chat_with_tools_switch_and_uninstall(
         assert resolved.model == preset["model"]
     # KT never offers an API-key slot for it.
     assert "claude-code" not in {row["provider"] for row in list_keys_payload()}
+
+    await _check_model_discovery(monkeypatch)
 
     fake = ScriptedClients(
         message(tool_events("toolu_1", "secret_code", {"city": "Kyoto"}, 0), "tool_use")
@@ -139,3 +152,50 @@ async def test_install_select_chat_with_tools_switch_and_uninstall(
     assert "claude-code" not in load_backends()
     with pytest.raises(ValueError, match="No LLM model configured"):
         await Agent.build(config, llm="claude-code/claude-code-haiku", io="none")
+
+
+async def _check_model_discovery(monkeypatch):
+    """KT's provider-models list reads the CLI handshake (KohakuTerrarium 2.2.3+)."""
+    if importlib.util.find_spec("kohakuterrarium.llm.discovery") is None:
+        return
+    from kohakuterrarium.llm import discovery
+
+    newer = {
+        "value": "claude-opus-5-9",
+        "resolvedModel": "claude-opus-5-9",
+        "displayName": "Opus 5.9",
+        "supportedEffortLevels": ["low", "medium", "high", "max"],
+    }
+    handshake = HandshakeClients(models=[*HANDSHAKE_MODELS, newer])
+    monkeypatch.setattr(catalog, "ClaudeSDKClient", handshake)
+    models = await discovery.discover_models("claude-code")
+    ids = [m.id for m in models]
+    assert ids[:5] == ["opus", "fable", "sonnet", "haiku", "claude-opus-5-9"]
+    assert {"claude-opus-5-5", "claude-fable-5-2"} <= set(ids)
+    assert all(m.max_context == 1_000_000 and m.reasoning_levels for m in models)
+    # One handshake, cached for the next request.
+    await discovery.discover_models("claude-code")
+    assert len(handshake.options) == 1
+
+    if "preset" not in {f.name for f in dataclasses.fields(discovery.DiscoveredModel)}:
+        return
+    drafts = {d["model"]: d for d in discovery.suggested_presets("claude-code", models)}
+    # A model with a shipped preset mirrors it.
+    assert drafts["opus"]["name"] == "claude-code-opus"
+    assert drafts["opus"]["reasoning_effort"] == "high"
+    assert set(drafts["opus"]["variation_groups"]["reasoning"]) == {
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+    }
+    # A model without one takes the package's suggestion over the sibling's.
+    new = drafts["claude-opus-5-9"]
+    assert new["reasoning_effort"] == "high"
+    assert new["context_window"] == 1_000_000
+    assert new["variation_groups"] == {
+        "reasoning": {
+            e: {"reasoning_effort": e} for e in ("low", "medium", "high", "max")
+        }
+    }

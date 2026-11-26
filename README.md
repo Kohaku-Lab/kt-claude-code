@@ -17,8 +17,10 @@ Messages API itself. You sign in to Claude Code yourself:
 claude        # then type /login
 ```
 
-The SDK's bundled, unmodified `claude` CLI then uses that sign-in. The only
-thing the package reads is the CLI's own `claude auth status` (for `kt doctor`).
+The SDK's bundled, unmodified `claude` CLI then uses that sign-in. Besides
+model steps, the package only reads the CLI's own `claude auth status` (for
+`kt doctor`) and the model list the CLI reports when it starts (for the model
+list below).
 
 Use it for your own, personal work. Anthropic's terms apply to how you use
 your plan; see [Legal and compliance](https://code.claude.com/docs/en/legal-and-compliance).
@@ -76,6 +78,31 @@ Profile options:
 | `extra_body.max_concurrency` | Parallel CLI processes (default 4). |
 | `extra_body.keep_alive` | Seconds an idle CLI process waits for the next step of its conversation (default 300). `0` starts one process per step. |
 | `extra_body.max_idle_sessions` | Idle CLI processes kept at once, oldest closed first (default 2). |
+
+### Model list
+
+In KohakuTerrarium 2.2.3 or later, the `claude-code` provider has a model
+list in Settings (provider models / model discovery). The package fills it
+from the CLI's start-up handshake: it starts the CLI in its working directory
+and reads the models the CLI reports, with no model call. The list shows:
+
+- the family aliases `opus`, `fable`, `sonnet`, `haiku` (the newest version
+  of that family; named like "Opus (newest)"), then
+- each exact version id the CLI lists, newest first (`claude-opus-5-5`, …).
+
+Only Opus, Fable, Sonnet and Haiku at version 5 or later are listed, the same
+models the shipped presets cover. Each model carries the effort levels the CLI
+reports for it and a 1M context window. When the KohakuTerrarium build accepts
+preset suggestions from a package, a new preset made from the list starts at
+`reasoning_effort: high` (or the top level when `high` is not offered), with a
+`reasoning` variation group over the reported levels and `context_window`
+1M; a model that already has a preset copies that preset.
+
+Starting the CLI takes a few seconds, so the list is kept for 10 minutes in
+the KohakuTerrarium process, and requests at the same time share one start.
+When the CLI is missing or not signed in, the list fails with that reason in
+KohakuTerrarium's log. Earlier 2.2 releases have no model list and ignore the
+`model_discovery` flag in `kohaku.yaml`.
 
 ## How it works
 
@@ -177,12 +204,15 @@ any of them must be checked against `kt_claude_code`.
 | `llm.stream.replay` | `ReplayFilter` | `provider` |
 | `llm.stream.segments` | `inject_anthropic_segments` | `stream` |
 | `llm.base` | `BaseLLMProvider`, `ChatResponse`, `LLMConfig`, `NativeToolCall`, `OverflowRecoveryState`, `ToolSchema` | `provider`, `stream`, `options`, `tool_bridge` |
-| `errors`, `utils.logging`, `utils.config_dir` | `LLMNotConfiguredError`, `get_logger`, `config_dir` | `errors`, `provider`, `workspace` |
+| `errors`, `utils.logging`, `utils.config_dir` | `LLMNotConfiguredError`, `get_logger`, `config_dir` | `errors`, `provider`, `workspace`, `discovery` |
+| `llm.discovery` (2.2.3+, imported only when KT asks for the model list) | `DiscoveredModel` (its `preset` field when present) | `discovery` |
 
 Registration goes through the `llm_backends:` and `llm_presets:` slots of
 `kohaku.yaml` (loaded by `llm.profiles.backends` and `llm.profiles.resolve`;
 the integration test installs the package and resolves every preset through
-`resolve_controller_llm`).
+`resolve_controller_llm`). The backend entry sets `model_discovery: true`,
+and `ClaudeCodeProvider.discover_models(backend)` answers KT's
+`llm.discovery.discover_models`.
 
 ## Development
 
@@ -193,7 +223,7 @@ KT_CLAUDE_LIVE=1 pytest tests/live   # real CLI, uses a little of your plan
 ```
 
 The presets in `kohaku.yaml` are generated from the model list the signed-in
-CLI reports. Refresh them after a new model ships (or an SDK upgrade):
+CLI reports, read the same way as the model list above (`catalog.py`). Refresh them after a new model ships (or an SDK upgrade):
 
 ```bash
 python scripts/sync_models.py           # rewrite llm_presets in kohaku.yaml

@@ -29,6 +29,7 @@ from kohakuterrarium.llm.recovery.errors import RetryPolicy, backoff_delay
 from kohakuterrarium.llm.stream.replay import ReplayFilter
 from kohakuterrarium.utils.logging import get_logger
 
+from kt_claude_code.discovery import list_models
 from kt_claude_code.doctor import login_status
 from kt_claude_code.errors import classify
 from kt_claude_code.images import count_images
@@ -128,6 +129,11 @@ class ClaudeCodeProvider(BaseLLMProvider):
     def doctor(cls) -> str:
         """One-line Claude Code status for ``kt doctor``; raises when unusable."""
         return login_status()
+
+    @classmethod
+    async def discover_models(cls, backend: Any) -> list[Any]:
+        """The models the signed-in CLI offers, for KT's provider-models list."""
+        return await list_models(Workspace().cwd)
 
     def with_model(self, name: str) -> "ClaudeCodeProvider":
         """A sibling provider for another model, same settings and workspace."""
