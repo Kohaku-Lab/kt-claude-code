@@ -165,11 +165,14 @@ step after the first reads almost all of its prompt from the cache.
 These stored entries include what the CLI added, such as the working
 directory and the account context it shows the model.
 
-KT's own (non-blocking) compaction is the one that normally runs: it fires at
-`max_context × threshold`, well before the CLI's auto-compact point near the
-1M window. The CLI's compaction stays on only as a fallback (for example after
-one very large tool result). When it happens, the package logs a warning and
-reports the pre-compaction prompt size, so KT compacts on its next check.
+KT's own (non-blocking) compaction is the only one that runs: it fires at
+`max_context × threshold`. The CLI's own auto-compact is turned off
+(`DISABLE_AUTO_COMPACT`), whatever your Claude Code settings say. Left on, it
+starts at about 400k tokens, far below the 1M window: the CLI then replaces
+the history with a summary before the step, which takes minutes on a long
+conversation, loses the prompt cache, and happens again on every later step
+because KT still sends its full history. If a CLI compacts anyway, the package
+logs a warning and reports the pre-compaction prompt size.
 
 ## Limits
 

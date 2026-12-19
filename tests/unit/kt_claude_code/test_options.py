@@ -35,6 +35,8 @@ def test_no_builtin_tools_no_settings_and_quiet_env():
     # No update check, telemetry or title request on each start.
     assert opts.env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == "1"
     assert opts.env["CLAUDE_CODE_DISABLE_TERMINAL_TITLE"] == "1"
+    # The CLI must not summarize a conversation KT still holds in full.
+    assert opts.env["DISABLE_AUTO_COMPACT"] == "1"
     assert opts.include_partial_messages is True
     assert opts.cwd == "/w"
     assert opts.model == "haiku"

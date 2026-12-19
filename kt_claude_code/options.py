@@ -16,7 +16,9 @@ EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 DEFAULT_THINKING: dict[str, Any] = {"type": "adaptive", "display": "summarized"}
 # Keep the CLI from adding its own memory, CLAUDE.md, attachments or connectors,
 # and from update checks, telemetry and session-title requests on every start.
+# KT alone compacts the conversation, so the CLI's own compaction is off.
 QUIET_ENV = {
+    "DISABLE_AUTO_COMPACT": "1",
     "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
     "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",
     "CLAUDE_CODE_DISABLE_ATTACHMENTS": "1",
