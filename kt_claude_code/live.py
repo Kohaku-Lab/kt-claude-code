@@ -10,13 +10,14 @@ results (see ``ClaudeCodeProvider._session_step``).
 import asyncio
 import time
 import weakref
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from kohakuterrarium.utils.logging import get_logger
 
+from kt_claude_code.session_file import SessionFile
 from kt_claude_code.transcript import body_digest, continuation
 
 logger = get_logger(__name__)
@@ -51,25 +52,25 @@ class Held:
 
 
 class LiveSession:
-    """One connected CLI process and the files it was started from."""
+    """One connected CLI process and the files it works with."""
 
     def __init__(
         self,
         client: Any,
         key: tuple[Any, ...],
         *,
-        transcript_id: str | None,
+        file: SessionFile,
         prompt_path: Path | None,
         owner: Any,
     ):
         self.client = client
         self.key = key
-        self.transcript_id = transcript_id
+        self.file = file
+        file.session = self
         self.prompt_path = prompt_path
         self.owner = weakref.ref(owner)
         self.held: Held | None = None
-        self.cli_session_id = ""
-        self.tail_uuid: str | None = None
+        self.closing: asyncio.Task | None = None
         self.idle_since = 0.0
         self._inbox: AsyncIterator[Any] | None = None
         self._timer: asyncio.TimerHandle | None = None
@@ -89,18 +90,14 @@ class LiveSession:
                 return
             yield msg
 
-    def advance(self, held: Held, cli_session_id: str, tail_uuid: str | None) -> None:
-        """Record what the process holds after a completed step."""
-        self.held = held
-        self.cli_session_id = cli_session_id or self.cli_session_id
-        self.tail_uuid = tail_uuid or self.tail_uuid
-
-    def files(self) -> list[tuple[str | None, Path | None]]:
-        """``(session_id, prompt_path)`` pairs to remove once the process exits."""
-        pairs = [(self.transcript_id, self.prompt_path)]
-        if self.cli_session_id and self.cli_session_id != self.transcript_id:
-            pairs.append((self.cli_session_id, None))
-        return pairs
+    def finish(self) -> None:
+        """Let go of the files once the process has exited."""
+        try:
+            if self.prompt_path is not None:
+                self.prompt_path.unlink(missing_ok=True)
+        except OSError as exc:
+            logger.debug("A system prompt file stays", error=str(exc))
+        self.file.release()
 
 
 class SessionPool:
@@ -108,14 +105,12 @@ class SessionPool:
 
     def __init__(
         self,
-        cleanup: Callable[[str | None, Path | None], None],
         *,
         keep_alive: float = DEFAULT_KEEP_ALIVE,
         max_idle: int = DEFAULT_MAX_IDLE,
     ):
         self.keep_alive = keep_alive
         self.max_idle = max(0, max_idle)
-        self._cleanup = cleanup
         self._idle: list[LiveSession] = []
         self._closing: set[asyncio.Task] = set()
 
@@ -162,8 +157,22 @@ class SessionPool:
         if session in self._idle:
             self._idle.remove(session)
         task = asyncio.get_running_loop().create_task(self._close(session))
+        session.closing = task
         self._closing.add(task)
         task.add_done_callback(self._closing.discard)
+
+    def retire(
+        self, key: tuple[Any, ...], body: list[dict[str, Any]], old: LiveSession
+    ) -> None:
+        """Close the idle ``old`` when a new process on ``body`` replaces it."""
+        opening = body_digest(body[:1])
+        if (
+            old in self._idle
+            and old.key == key
+            and old.held is not None
+            and old.held.opening == opening
+        ):
+            self.discard(old)
 
     async def close_owned(self, owner: Any) -> None:
         """Close the idle sessions ``owner`` parked and wait for every close."""
@@ -196,8 +205,7 @@ class SessionPool:
             await session.client.disconnect()
         except Exception as exc:
             logger.debug("Claude Code failed while exiting", error=str(exc))
-        for session_id, prompt_path in session.files():
-            self._cleanup(session_id, prompt_path)
+        session.finish()
 
 
 async def _one_message(content: list[dict[str, Any]]) -> AsyncIterator[dict[str, Any]]:

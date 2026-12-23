@@ -15,12 +15,13 @@ from kt_claude_code.options import (
 SCHEMA = {"type": "object", "properties": {"city": {"type": "string"}}}
 
 
-def _build(settings=None, tools=None, session_id=None, prompt=None):
+def _build(settings=None, tools=None, resume=False, prompt=None):
     return build_options(
         settings or StepSettings(model="haiku"),
         cwd="/w",
         system_prompt_path=prompt,
-        session_id=session_id,
+        session_id="sid",
+        resume=resume,
         tools=tools,
     )
 
@@ -41,7 +42,7 @@ def test_no_builtin_tools_no_settings_and_quiet_env():
     assert opts.cwd == "/w"
     assert opts.model == "haiku"
     assert opts.thinking == DEFAULT_THINKING
-    assert opts.resume is None
+    assert (opts.resume, opts.session_id) == (None, "sid")
     assert opts.mcp_servers == {} and opts.hooks is None
     assert opts.system_prompt == ""
 
@@ -54,11 +55,11 @@ def test_system_prompt_file_resume_effort_and_cli_path():
             cli_path="~/bin/claude",
             thinking={"type": "disabled"},
         ),
-        session_id="sid",
+        resume=True,
         prompt=Path("/w/system.md"),
     )
     assert opts.system_prompt == {"type": "file", "path": str(Path("/w/system.md"))}
-    assert opts.resume == "sid"
+    assert (opts.resume, opts.session_id) == ("sid", None)
     assert opts.effort == "high"
     assert opts.thinking == {"type": "disabled"}
     assert not opts.cli_path.startswith("~")

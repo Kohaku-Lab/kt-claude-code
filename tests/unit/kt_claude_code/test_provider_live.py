@@ -25,10 +25,6 @@ from tests.conftest import (
 WEATHER = ToolSchema("weather", "Weather.", {"type": "object", "properties": {}})
 CLOCK = ToolSchema("clock", "Time.", {"type": "object", "properties": {}})
 SYSTEM = {"role": "system", "content": "You are Kohaku."}
-PIXEL = (
-    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4"
-    "2mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
-)
 
 
 def _provider(workspace, *scripts, saves=None, **kwargs):
@@ -254,24 +250,6 @@ class TestFreshProcess:
         await provider.close()
         await step_provider.close()
 
-    async def test_a_new_image_needs_a_fresh_step(self, workspace):
-        provider, clients = _provider(workspace, _text("Hello"), _text("A dot."))
-        convo = [{"role": "user", "content": "hi"}]
-        await _step(provider, convo)
-        convo += [
-            _assistant(provider, "Hello"),
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": "what is this?"},
-                    {"type": "image_url", "image_url": {"url": PIXEL}},
-                ],
-            },
-        ]
-        assert await _step(provider, convo) == "A dot."
-        assert len(clients.clients) == 2
-        await provider.close()
-
     async def test_a_dead_parked_process_falls_back_to_a_fresh_one(self, workspace):
         provider, clients = _provider(workspace, _calls("toolu_1"), _text("Sunny."))
         convo = [{"role": "user", "content": "weather?"}]
@@ -299,7 +277,7 @@ class TestFreshProcess:
         assert clients.clients[1].options.resume is not None
         await provider.close()
 
-    async def test_a_failed_start_removes_its_files(self, workspace):
+    async def test_a_failed_start_leaves_nothing_after_the_end(self, workspace):
         provider, clients = _provider(workspace, retry_policy={"max_retries": 0})
         clients.connect_error = OSError("spawn failed")
         convo = [
@@ -312,6 +290,7 @@ class TestFreshProcess:
             await _step(provider, convo)
         await _settle(provider)
         assert clients.clients[0].disconnected
+        await provider.close()
         assert _leftovers(workspace) == []
 
     async def test_close_before_any_step_is_a_no_op(self, workspace):
@@ -382,6 +361,7 @@ class TestClosing:
         await _settle(provider)
         assert clients.clients[0].disconnected
         assert provider._pool().idle == 0
+        await provider.close()
         assert _leftovers(workspace) == []
 
     async def test_no_reuse_after_the_cli_compacted(self, workspace):

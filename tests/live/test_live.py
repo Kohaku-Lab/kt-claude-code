@@ -7,6 +7,7 @@ usage (haiku, a few short steps) and are the alarm for CLI format changes.
 import base64
 import importlib.util
 import os
+import re
 import struct
 import zlib
 
@@ -187,6 +188,64 @@ async def test_foreign_tool_ids_and_image_results(provider):
     ]
     text = await _step(provider, messages, tools=[WEATHER])
     assert "blue" in text.lower()
+
+
+@pytest.mark.parametrize("together", [1, 2])
+async def test_screenshots_cost_one_file_and_keep_the_cache(
+    workspace, clients, together
+):
+    """15 pictures, one or two per step: all are seen, and nothing is resent."""
+    provider = ClaudeCodeProvider(
+        model=MODEL, workspace=workspace, client_factory=clients
+    )
+    colours = {"red": (255, 0, 0), "green": (0, 160, 0), "blue": (0, 0, 255)}
+    names = [list(colours)[i % 3] for i in range(15)]
+    messages = [
+        {"role": "system", "content": "You look at swatches with the weather tool."},
+        {
+            "role": "user",
+            "content": f"Call weather {together} at a time for city 1, 2 and so on up "
+            "to 15; each answer is a colour swatch. Then list the 15 colours in "
+            "order, one word each.",
+        },
+    ]
+    files, usages, shown = set(), [], 0
+    for _ in range(20):
+        text = await _step(provider, messages, tools=[WEATHER])
+        usages.append(dict(provider.last_usage))
+        files |= {p.name for p in workspace.project_dir.glob("*.jsonl")}
+        calls = provider.last_tool_calls
+        messages.append(
+            {
+                "role": "assistant",
+                "content": text,
+                "tool_calls": [
+                    {
+                        "id": c.id,
+                        "type": "function",
+                        "function": {"name": c.name, "arguments": c.arguments},
+                    }
+                    for c in calls
+                ],
+                **provider.last_assistant_extra_fields,
+            }
+        )
+        if not calls:
+            break
+        for c in calls:
+            swatch = _png(colours[names[shown % 15]])
+            shown += 1
+            content = [{"type": "image_url", "image_url": {"url": swatch}}]
+            messages.append({"role": "tool", "tool_call_id": c.id, "content": content})
+    said = [w for w in re.findall(r"[a-z]+", text.lower()) if w in colours]
+    assert said[-15:] == names
+    assert len(files) == 1
+    if together == 1:
+        assert clients.started == 1
+    for usage in usages[2:]:
+        assert usage.get("cached_tokens", 0) >= 0.7 * usage["prompt_tokens"], usages
+    await provider.close()
+    assert _leftovers(provider) == []
 
 
 async def test_kt_agent_runs_its_own_tool(tmp_path, workspace):

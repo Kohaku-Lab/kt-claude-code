@@ -18,6 +18,16 @@ class FakeClient:
             raise RuntimeError("already gone")
 
 
+class FakeFile:
+    """A session file that notes when its process let go of it."""
+
+    session = None
+    released = 0
+
+    def release(self):
+        self.released += 1
+
+
 class Owner:
     """Something to hold a weak reference to, like a provider."""
 
@@ -34,11 +44,11 @@ def _session(owner, key=("k",), first="hi", prompt_path=None, **kwargs):
     session = LiveSession(
         FakeClient(**kwargs),
         key,
-        transcript_id="t-sid",
+        file=FakeFile(),
         prompt_path=prompt_path,
         owner=owner,
     )
-    session.advance(_held(first), "cli-sid", "u1")
+    session.held = _held(first)
     return session
 
 
@@ -55,7 +65,7 @@ class TestLease:
         prompt = tmp_path / "system-x.md"
         prompt.write_text("sys", encoding="utf-8")
         os.utime(prompt, (0, 0))
-        pool = SessionPool(lambda *_: None)
+        pool = SessionPool()
         session = _session(owner, prompt_path=prompt)
         pool.park(session)
         assert pool.lease(("other",), _next_body()) is None
@@ -70,15 +80,15 @@ class TestLease:
     async def test_history_changed_in_place_no_longer_matches(self):
         sent = _opening()
         session = _session(Owner())
-        session.advance(_held(body=sent), "cli-sid", "u1")
-        pool = SessionPool(lambda *_: None)
+        session.held = _held(body=sent)
+        pool = SessionPool()
         pool.park(session)
         # KT edits a message object it already sent; the process holds the old text.
         sent[0]["content"][0]["text"] = "edited"
         assert pool.lease(("k",), _next_body("edited")) is None
 
     async def test_a_leased_session_does_not_expire(self):
-        pool = SessionPool(lambda *_: None, keep_alive=0.02)
+        pool = SessionPool(keep_alive=0.02)
         session = _session(Owner())
         pool.park(session)
         pool.lease(("k",), _next_body())
@@ -89,26 +99,25 @@ class TestLease:
 
 class TestPark:
     async def test_keep_alive_off_closes_at_once(self):
-        closed = []
-        pool = SessionPool(lambda sid, path: closed.append(sid), keep_alive=0)
+        pool = SessionPool(keep_alive=0)
         session = _session(Owner())
         pool.park(session)
         await pool.wait_closed()
         assert session.client.disconnected and pool.idle == 0
-        assert closed == ["t-sid", "cli-sid"]
+        assert session.file.released == 1
 
     async def test_a_session_holding_nothing_is_closed(self):
         empty = LiveSession(
-            FakeClient(), ("k",), transcript_id=None, prompt_path=None, owner=Owner()
+            FakeClient(), ("k",), file=FakeFile(), prompt_path=None, owner=Owner()
         )
-        pool = SessionPool(lambda *_: None)
+        pool = SessionPool()
         pool.park(empty)
         await pool.wait_closed()
         assert empty.client.disconnected and pool.idle == 0
 
     async def test_a_new_session_of_the_same_conversation_retires_the_old(self):
         owner = Owner()
-        pool = SessionPool(lambda *_: None, max_idle=4)
+        pool = SessionPool(max_idle=4)
         old, other, new = _session(owner), _session(owner, first="x"), _session(owner)
         for session in (old, other, new):
             pool.park(session)
@@ -119,7 +128,7 @@ class TestPark:
 
     async def test_the_oldest_session_goes_over_the_limit(self):
         owner = Owner()
-        pool = SessionPool(lambda *_: None, max_idle=2)
+        pool = SessionPool(max_idle=2)
         sessions = [_session(owner, first=str(i)) for i in range(3)]
         for session in sessions:
             pool.park(session)
@@ -130,7 +139,7 @@ class TestPark:
 class TestClose:
     async def test_close_owned_spares_other_owners_and_closes_orphans(self):
         mine, theirs = Owner(), Owner()
-        pool = SessionPool(lambda *_: None, max_idle=4)
+        pool = SessionPool(max_idle=4)
         a = _session(mine, first="a")
         b = _session(theirs, first="b")
         gone = Owner()
@@ -144,16 +153,11 @@ class TestClose:
         await pool.close_all()
         assert b.client.disconnected and pool.idle == 0
 
-    async def test_a_failing_exit_still_removes_the_files(self):
-        removed = []
-        pool = SessionPool(lambda sid, path: removed.append(sid))
-        session = _session(Owner(), fail_disconnect=True)
+    async def test_a_failing_exit_still_lets_go_of_the_files(self, tmp_path):
+        prompt = tmp_path / "system-x.md"
+        prompt.write_text("sys", encoding="utf-8")
+        pool = SessionPool()
+        session = _session(Owner(), prompt_path=prompt, fail_disconnect=True)
         pool.park(session)
         await pool.close_all()
-        assert removed == ["t-sid", "cli-sid"]
-
-    async def test_same_cli_session_id_is_removed_once(self):
-        session = _session(Owner())
-        session.advance(_held(), "t-sid", None)
-        assert session.files() == [("t-sid", None)]
-        assert session.tail_uuid == "u1"
+        assert session.file.released == 1 and not prompt.exists()

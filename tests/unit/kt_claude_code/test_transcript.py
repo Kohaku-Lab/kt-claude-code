@@ -117,7 +117,7 @@ class TestPlanTranscript:
         )
         assert plan.history[1]["content"] == [{"type": "text", "text": "answer"}]
 
-    def test_images_keep_the_turn_in_history(self):
+    def test_a_message_with_an_image_is_the_prompt(self):
         plan = plan_transcript(
             [
                 {
@@ -129,9 +129,9 @@ class TestPlanTranscript:
                 }
             ]
         )
-        assert plan.prompt == CONTINUE_PROMPT
-        assert plan.history[0]["content"][0]["type"] == "image"
-        assert plan.history[0]["content"][0]["source"]["type"] == "base64"
+        assert plan.history == []
+        assert [b["type"] for b in plan.prompt] == ["image", "text"]
+        assert plan.prompt[0]["source"]["type"] == "base64"
 
     def test_same_role_turns_merge_and_history_starts_with_user(self):
         plan = plan_transcript(
@@ -603,7 +603,7 @@ class TestContinuation:
         assert _continuation(_body(longer), held, reply, PENDING) is None
         assert _continuation(_body(convo), held, reply, PENDING) is None
 
-    def test_a_new_image_needs_a_fresh_step(self):
+    def test_a_new_image_is_sent_along(self):
         convo = [{"role": "user", "content": "hi"}]
         reply = reply_signature([{"type": "text", "text": "Hello"}])
         image = {
@@ -614,4 +614,5 @@ class TestContinuation:
             ],
         }
         body = _body(convo + [{"role": "assistant", "content": "Hello"}, image])
-        assert _continuation(body, _body(convo), reply, frozenset()) is None
+        prompt = _continuation(body, _body(convo), reply, frozenset())
+        assert [b["type"] for b in prompt] == ["text", "image"]

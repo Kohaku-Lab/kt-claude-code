@@ -74,6 +74,7 @@ class TestOneStep:
         assert provider.last_tool_calls == []
         assert provider.last_usage["completion_tokens"] == 7
         assert fake.closed == 1
+        await provider.close()
         assert _leftovers(workspace) == []
 
     async def test_tool_step_resumes_history_and_returns_calls(self, workspace):
@@ -97,6 +98,7 @@ class TestOneStep:
         [tool_call] = provider.last_tool_calls
         assert (tool_call.id, tool_call.name) == ("toolu_9", "weather")
         assert json.loads(tool_call.arguments) == {"city": "Kyoto"}
+        await provider.close()
         assert _leftovers(workspace) == []
 
     async def test_next_step_carries_tool_results_and_drops_thinking(self, workspace):
@@ -229,9 +231,6 @@ class TestRecordedTurns:
         turn = provider.last_assistant_extra_fields[TURN_KEY]
         assert turn["prompt"] == "hi"
         assert [e["uuid"] for e in turn["entries"]] == ["u1", "a1", "r1"]
-        # The first step had no transcript; the CLI's own file is removed too.
-        assert _leftovers(workspace) == []
-
         convo += [
             {
                 "role": "assistant",
@@ -241,10 +240,14 @@ class TestRecordedTurns:
             {"role": "user", "content": "more"},
         ]
         assert await _step(provider, convo) == "Again"
-        assert [e["uuid"] for e in fake.calls[1]["transcript"]] == ["u1", "a1", "r1"]
+        # The CLI goes on with the file it saved itself, all of its entries.
+        resumed = [e["uuid"] for e in fake.calls[1]["transcript"]]
+        assert resumed == ["u1", "a1", "q1", "r1"]
         # Only what the CLI added after KT's transcript belongs to this turn.
         second = provider.last_assistant_extra_fields[TURN_KEY]
         assert [e["uuid"] for e in second["entries"]] == ["u2", "a2", "r2"]
+        # The first step had no transcript; the CLI's own file is removed too.
+        await provider.close()
         assert _leftovers(workspace) == []
 
     async def test_no_record_after_the_cli_compacted(self, workspace):
@@ -260,6 +263,7 @@ class TestRecordedTurns:
         )
         await _step(provider, [{"role": "user", "content": "hi"}])
         assert TURN_KEY not in provider.last_assistant_extra_fields
+        await provider.close()
         assert _leftovers(workspace) == []
 
 
@@ -399,6 +403,7 @@ class TestFailures:
         assert await gen.__anext__() == "a"
         await gen.aclose()
         assert fake.closed == 1
+        await provider.close()
         assert _leftovers(workspace) == []
 
 

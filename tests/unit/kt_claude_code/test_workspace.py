@@ -1,6 +1,5 @@
 """Unit tests for ``kt_claude_code.workspace``."""
 
-import json
 import os
 import time
 
@@ -21,19 +20,26 @@ def test_default_root_is_under_the_kt_config_dir(isolated_homes):
     assert ws.root.is_dir()
 
 
-def test_transcript_lands_where_the_cli_resumes_it(workspace):
+def _session(workspace, age=0.0):
+    """A session file of KT's own, written ``age`` seconds ago."""
     sid = workspace.new_session_id()
-    path = workspace.write_transcript(sid, [{"type": "user", "n": 1}, {"type": "x"}])
+    workspace.claim(sid)
+    path = workspace.session_path(sid)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{}\n")
+    past = time.time() - age
+    os.utime(path, (past, past))
+    return sid, path
+
+
+def test_a_session_lies_where_the_cli_resumes_it(workspace):
+    path = workspace.session_path("sid")
     assert path.parent.name == project_key_for_directory(workspace.root)
-    assert [json.loads(line) for line in path.read_text().splitlines()] == [
-        {"type": "user", "n": 1},
-        {"type": "x"},
-    ]
+    assert path.name == "sid.jsonl"
 
 
-def test_cleanup_removes_transcript_sidecar_and_prompt(workspace):
-    sid = workspace.new_session_id()
-    transcript = workspace.write_transcript(sid, [{"type": "user"}])
+def test_cleanup_removes_session_sidecar_and_prompt(workspace):
+    sid, transcript = _session(workspace)
     sidecar = workspace.project_dir / sid / "subagents"
     sidecar.mkdir(parents=True)
     (sidecar / "a.jsonl").write_text("{}")
@@ -52,33 +58,18 @@ def test_cleanup_without_session(workspace):
     assert not prompt.exists()
 
 
-def test_sweep_removes_only_stale_files(workspace):
-    old = workspace.write_transcript("old", [{"type": "user"}])
-    fresh = workspace.write_transcript("fresh", [{"type": "user"}])
+def test_sweep_removes_only_stale_files_of_its_own(workspace):
+    _, old = _session(workspace, age=2 * 24 * 3600)
+    _, waiting = _session(workspace, age=2 * 3600)
+    foreign = workspace.project_dir / "somebody-elses.jsonl"
+    foreign.write_text("{}\n")
     old_prompt = workspace.write_system_prompt("old")
     other = workspace.root / "keep.txt"
     other.write_text("not ours")
-    past = time.time() - 7200
-    for path in (old, old_prompt, other):
+    past = time.time() - 10**7
+    for path in (foreign, old_prompt, other):
         os.utime(path, (past, past))
     assert workspace.sweep() == 2
     assert not old.exists() and not old_prompt.exists()
-    assert fresh.exists() and other.exists()
-
-
-def test_saved_entries_are_the_ones_after_the_given_uuid(workspace):
-    sid = workspace.new_session_id()
-    path = workspace.write_transcript(
-        sid, [{"uuid": "a"}, {"uuid": "b"}, {"uuid": "c"}]
-    )
-    with open(path, "a", encoding="utf-8") as f:
-        f.write("not json\n[1]\n")
-    assert workspace.saved_entries(sid, "a") == [{"uuid": "b"}, {"uuid": "c"}]
-    assert workspace.saved_entries(sid, None) == [
-        {"uuid": "a"},
-        {"uuid": "b"},
-        {"uuid": "c"},
-    ]
-    # An anchor the CLI did not keep means nothing can be trusted as new.
-    assert workspace.saved_entries(sid, "gone") == []
-    assert workspace.saved_entries("missing", None) == []
+    assert waiting.exists() and foreign.exists() and other.exists()
+    assert workspace.sweep() == 0

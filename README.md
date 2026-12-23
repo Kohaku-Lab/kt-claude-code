@@ -107,11 +107,12 @@ KohakuTerrarium's log. Earlier 2.2 releases have no model list and ignore the
 ## How it works
 
 Each `chat()` step is stateless, which matches what KohakuTerrarium expects
-(a step that continues a running process skips 1, 2 and 5; see *Live
+(a step that continues a running process skips 1 and 2; see *Live
 processes* below):
 
-1. KT's history is written as a Claude Code transcript under a KT-owned
-   working directory. Turns this backend produced are replayed from the
+1. KT's history is brought into a Claude Code session file under a KT-owned
+   working directory (see *Session files* below). Turns this backend produced
+   are replayed from the
    entries the CLI saved for them (see *Prompt cache* below); other turns are
    converted (thinking dropped, tool ids made API-safe).
 2. The CLI resumes it with KT's system prompt, no built-in tools and no
@@ -126,7 +127,8 @@ processes* below):
    error asking the model to repeat them. The package leaves those errors out
    of the transcript, so the model sees KT's result for every call. A call to a
    tool the step does not have goes the same way: the CLI refuses to resume it.
-5. The transcript, the CLI's saved session and the prompt file are deleted.
+5. The prompt file is deleted when the process exits, the session file when
+   KT closes the provider.
 
 Because KT's history is the only state that matters between steps, edit /
 regenerate / rewind / branch / compaction / resume all work unchanged.
@@ -145,10 +147,40 @@ the CLI's own errors for those calls and ignores later results for them. The
 next step starts a fresh process, which still reads the prompt cache.
 
 Anything else (an edited or regenerated turn, compaction, another model,
-system prompt or tool list, a new image) also starts a fresh process from the
-transcript as described above, and the parked one is closed. A parked process
-that has died is replaced transparently. `close()` (which KT calls when an
-agent stops) closes them; they also exit on their own when Python exits.
+system prompt or tool list) also starts a fresh process as described above,
+and the parked one is closed. A parked process that has died is replaced
+transparently. `close()` (which KT calls when an agent stops) closes them;
+they also exit on their own when Python exits.
+
+### Images
+
+An image goes to the CLI like text: once, in the message that holds it. Every
+image is held to 2000 px a side (the API's limit once a request has more than
+20 images) and 5 MB. A larger one is resized before it is sent, always to the
+same bytes, so nothing the process already holds has to change later.
+
+### Session files
+
+A conversation has one session file in the CLI's project folder for as long as
+its provider lives. The CLI saves each step to it. When a new process has to
+take over, it resumes the same file, and the package writes only what differs
+from KT's history, at the end of the file: usually nothing, after parallel
+calls their results, after an edit whatever comes from the edited message on.
+
+The whole conversation is written only when no file has its beginning:
+
+- the first step of a conversation that already has a history (KT was
+  restarted, the session was resumed or forked, the model was switched);
+- compaction, or an edit of the very first message, when messages come after
+  it;
+- the file was removed or changed by someone else;
+- the process before is still running on the file: an interrupted one that
+  takes more than a second to exit, or one parked with another system prompt
+  or tool list.
+
+Files are removed when KT closes the provider. A provider keeps at most three
+files besides those a process is using. After a crash, the package removes its
+own files a day later and never touches any other file in that folder.
 
 The process is the CLI as shipped with the SDK, started and driven through
 the SDK's own `ClaudeSDKClient`; it keeps using your own sign-in.

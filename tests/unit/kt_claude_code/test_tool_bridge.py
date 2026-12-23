@@ -13,7 +13,8 @@ def test_tools_become_a_deferred_mcp_server():
         StepSettings(model="haiku"),
         cwd="/w",
         system_prompt_path=None,
-        session_id=None,
+        session_id="sid",
+        resume=False,
         tools=[ToolSchema("weather", "Weather.", SCHEMA)],
     )
     server = opts.mcp_servers["kt"]

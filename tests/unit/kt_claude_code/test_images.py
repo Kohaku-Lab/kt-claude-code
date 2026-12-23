@@ -4,9 +4,10 @@ import base64
 import io
 import os
 
+import pytest
 from PIL import Image
 
-from kt_claude_code.images import IMAGE_BASE64_LIMIT, count_images, fit_images
+from kt_claude_code.images import IMAGE_BASE64_LIMIT, fit_images
 from kt_claude_code.transcript import plan_transcript, transcript_entries
 
 
@@ -53,31 +54,20 @@ def _user(*blocks: dict) -> dict:
 
 
 class TestFitImages:
-    def test_a_request_of_21_images_caps_each_at_2000px(self):
-        messages = [_user(*[_png(2100, 1350) for _ in range(21)])]
+    @pytest.mark.parametrize("count", [1, 21])
+    def test_every_image_is_held_to_2000px_however_many_there_are(self, count):
+        messages = [_user(*[_png(2100, 1350) for _ in range(count)])]
         fitted = fit_images(messages)
-        assert {_size(b) for b in fitted[0]["content"]} == {(2000, 1286)}
-
-    def test_20_images_keep_their_size(self):
-        messages = [_user(*[_png(2100, 1350) for _ in range(20)])]
-        assert fit_images(messages) is not None
-        assert _size(fit_images(messages)[0]["content"][0]) == (2100, 1350)
-
-    def test_images_sent_outside_the_messages_count_toward_the_limit(self):
-        messages = [_user(*[_png(2100, 1350) for _ in range(20)])]
-        fitted = fit_images(messages, extra=1)
         assert len(fitted) == 1
-        assert _size(fitted[0]["content"][0]) == (2000, 1286)
+        assert [_size(b) for b in fitted[0]["content"]] == [(2000, 1286)] * count
 
-    def test_images_inside_tool_results_are_counted_and_resized(self):
+    def test_images_inside_tool_results_are_resized(self):
         result = {
             "type": "tool_result",
             "tool_use_id": "t",
             "content": [_png(2100, 1350)],
         }
-        messages = [_user(*[_png(100, 100) for _ in range(20)]), _user(result)]
-        assert count_images(messages[1]["content"]) == 1
-        fitted = fit_images(messages)
+        fitted = fit_images([_user(_png(100, 100)), _user(result)])
         assert _size(fitted[1]["content"][0]["content"][0]) == (2000, 1286)
 
 
@@ -90,7 +80,7 @@ class TestImageByteLimit:
         assert _opened(fitted).format == "JPEG"
 
     def test_an_image_within_the_limit_is_left_alone(self):
-        messages = [_user(_png(2100, 1350))]
+        messages = [_user(_png(2000, 1350))]
         assert fit_images(messages)[0] is messages[0]
 
     def test_transparency_survives_compression(self):
@@ -132,7 +122,7 @@ class TestTranscriptImages:
         url = "data:image/png;base64," + _noise(1500)["source"]["data"]
         content = [{"type": "image_url", "image_url": {"url": url}}]
         plan = plan_transcript([{"role": "user", "content": content}])
-        blocks = [b for b in plan.history[-1]["content"] if b.get("type") == "image"]
+        blocks = [b for b in plan.prompt if b.get("type") == "image"]
         assert len(blocks) == 1
         assert len(blocks[0]["source"]["data"]) <= IMAGE_BASE64_LIMIT
 
@@ -144,7 +134,7 @@ class TestTranscriptImages:
                     "url": "data:image/png;base64," + _png(2100, 1350)["source"]["data"]
                 },
             }
-            for _ in range(21)
+            for _ in range(2)
         ]
         messages = [
             {"role": "user", "content": big},
@@ -152,8 +142,6 @@ class TestTranscriptImages:
         ]
         plan = plan_transcript(messages)
         assert _sizes(plan.history) == {(2000, 1286)}
-        entries = transcript_entries(
-            plan.history, session_id="s", cwd=".", version="1", model="m"
-        )
+        entries = transcript_entries(plan.history, cwd=".", version="1", model="m")
         sizes = _sizes([e["message"] for e in entries])
         assert sizes == {(2000, 1286)}

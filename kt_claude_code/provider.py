@@ -1,15 +1,16 @@
 """KohakuTerrarium LLM provider that runs each step through local Claude Code.
 
-Every ``chat()`` call is stateless: KT's history is written as a transcript,
-the CLI resumes it for one model step, and the transcript is removed. A CLI
-process may stay running for the next step of the same conversation (see
-:mod:`kt_claude_code.live`); any other step starts a new one. KT keeps
-running every tool; the CLI never executes one.
+Every ``chat()`` call is stateless: the CLI is brought to KT's history and runs
+one model step on it. A CLI process may stay running for the next step of the
+same conversation (see :mod:`kt_claude_code.live`); any other step starts a new
+one, which resumes the conversation's session file (see
+:mod:`kt_claude_code.session_file`). KT keeps running every tool; the CLI never
+executes one.
 """
 
 import asyncio
 import weakref
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import aclosing, asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -32,7 +33,6 @@ from kohakuterrarium.utils.logging import get_logger
 from kt_claude_code.discovery import list_models
 from kt_claude_code.doctor import login_status
 from kt_claude_code.errors import classify
-from kt_claude_code.images import count_images
 from kt_claude_code.live import (
     DEFAULT_KEEP_ALIVE,
     DEFAULT_MAX_IDLE,
@@ -41,6 +41,7 @@ from kt_claude_code.live import (
     SessionPool,
 )
 from kt_claude_code.options import StepSettings, build_options, tools_key
+from kt_claude_code.session_file import SessionFile, SessionFiles
 from kt_claude_code.stream import StepStream
 from kt_claude_code.transcript import (
     CONTINUE_PROMPT,
@@ -62,6 +63,8 @@ DEFAULT_MODEL = "sonnet"
 DEFAULT_CONCURRENCY = 4
 # How long to let the CLI finish writing its session after the result.
 DRAIN_SECONDS = 5.0
+# How long a new process waits for the one before to let go of their file.
+HANDOVER_SECONDS = 1.0
 
 # One semaphore per (event loop, concurrency limit), shared by every provider.
 _SLOTS: (
@@ -111,6 +114,12 @@ class ClaudeCodeProvider(BaseLLMProvider):
         self._last_usage: dict[str, int] = {}
         self._last_assistant_extra_fields: dict[str, Any] = {}
         self._workspace.sweep()
+        self._reset_fork_state()
+
+    def _reset_fork_state(self) -> None:
+        """Session files of its own, removed at the latest when the provider goes."""
+        self._files = SessionFiles(self._workspace)
+        weakref.finalize(self, self._files.close)
 
     @classmethod
     def from_profile(cls, profile: Any) -> "ClaudeCodeProvider":
@@ -156,10 +165,11 @@ class ClaudeCodeProvider(BaseLLMProvider):
         )
 
     async def close(self) -> None:
-        """Stop the CLI processes this provider left running for a next step."""
+        """Stop the CLI processes this provider left running, and remove its files."""
         pool = self._pool(create=False)
         if pool is not None:
             await pool.close_owned(self)
+        self._files.close()
 
     def _pool(self, *, create: bool = True) -> SessionPool | None:
         """This loop's pool of live sessions; ``None`` when keep-alive is off."""
@@ -173,7 +183,6 @@ class ClaudeCodeProvider(BaseLLMProvider):
         key = (self._workspace.cwd, self.keep_alive, self.max_idle_sessions)
         if key not in per_loop and create:
             per_loop[key] = SessionPool(
-                self._workspace.cleanup,
                 keep_alive=self.keep_alive,
                 max_idle=self.max_idle_sessions,
             )
@@ -275,22 +284,25 @@ class ClaudeCodeProvider(BaseLLMProvider):
         plan = plan_transcript(
             messages, defer_calls=bool(tools), tool_names=_names(tools)
         )
-        session_id, last_uuid, prompt_path = self._write_step_files(plan, tools)
-        options = build_options(
-            self.settings,
-            cwd=self._workspace.cwd,
-            system_prompt_path=prompt_path,
-            session_id=session_id,
-            tools=tools,
-        )
+
+        async def vacate(file: SessionFile) -> None:
+            old = file.session
+            if old is None:
+                return
+            pool.retire(key, body, old)
+            if old.closing is not None:
+                await asyncio.wait({old.closing}, timeout=HANDOVER_SECONDS)
+                if file.busy:
+                    self._files.drop(file)
+
+        file, prompt_path = await self._step_files(plan, tools, vacate)
         session = LiveSession(
-            self._client_factory(options),
+            self._client_factory(self._options(plan, tools, file, prompt_path)),
             key,
-            transcript_id=session_id,
+            file=file,
             prompt_path=prompt_path,
             owner=self,
         )
-        session.tail_uuid = last_uuid
         try:
             async with self._slot():
                 await session.client.connect()
@@ -343,16 +355,8 @@ class ClaudeCodeProvider(BaseLLMProvider):
                 if not started and session.held is not None:
                     raise _StaleSession("Claude Code exited while parked")
                 raise RuntimeError("Claude Code exited before finishing the step")
-            # Known before parking, so closing the process also removes its file.
-            session.cli_session_id = state.session_id or session.cli_session_id
             completed = bool(state.session_id) and not state.cli_compacted_from
-            recorded: list[dict[str, Any]] = []
-            if completed:
-                recorded = self._workspace.saved_entries(
-                    state.session_id, session.tail_uuid
-                )
-            tail = next((e["uuid"] for e in reversed(recorded) if e.get("uuid")), None)
-            self._finish_step(state, prompt, recorded)
+            self._finish_step(state, prompt, _recorded(session.file, state))
             # Of parallel calls the CLI answers all but the first itself, with
             # an error asking the model to repeat them, and ignores a later
             # result for those. Only a new process can be given KT's results.
@@ -362,47 +366,60 @@ class ClaudeCodeProvider(BaseLLMProvider):
             if completed and reuse and resumable:
                 blocks = state.content_blocks()
                 pending = frozenset(safe_tool_id(c.id) for c in self._last_tool_calls)
-                session.advance(
-                    Held.of(body, reply_signature(blocks), pending),
-                    state.session_id,
-                    tail,
-                )
+                session.held = Held.of(body, reply_signature(blocks), pending)
                 pool.park(session)
             else:
                 completed = False
         finally:
+            session.file.follow(state.session_id)
             if not completed:
                 pool.discard(session)
 
-    def _write_step_files(
-        self, plan: TranscriptPlan, tools: list[ToolSchema] | None
-    ) -> tuple[str | None, str | None, Path | None]:
-        """Write the step's transcript and system prompt files.
-
-        Returns ``(session_id, last_uuid, prompt_path)``; each is ``None``
-        when the plan needs no such file.
-        """
-        session_id = last_uuid = prompt_path = None
+    async def _step_files(
+        self,
+        plan: TranscriptPlan,
+        tools: list[ToolSchema] | None,
+        vacate: Callable[[SessionFile], Awaitable[None]],
+    ) -> tuple[SessionFile, Path | None]:
+        """The session file for a new process, holding ``plan``'s history, and
+        the system prompt file (``None`` without a system prompt)."""
+        entries: list[dict[str, Any]] = []
         if plan.history:
-            session_id = self._workspace.new_session_id()
             entries = transcript_entries(
                 plan.history,
-                session_id=session_id,
                 cwd=self._workspace.cwd,
                 version=__cli_version__,
                 model=self.settings.model,
                 turns=plan.turns,
                 defer_calls=bool(tools),
                 tool_names=_names(tools),
-                extra_images=count_images(plan.prompt),
             )
             if plan.prompt == CONTINUE_PROMPT and entries[-1]["type"] == "user":
                 entries.append(unsent_reply(entries[-1]))
-            last_uuid = entries[-1]["uuid"]
-            self._workspace.write_transcript(session_id, entries)
-        if plan.system:
-            prompt_path = self._workspace.write_system_prompt(plan.system)
-        return session_id, last_uuid, prompt_path
+        file = await self._files.take(entries, vacate)
+        if not plan.system:
+            return file, None
+        try:
+            return file, self._workspace.write_system_prompt(plan.system)
+        except OSError:
+            file.release()
+            raise
+
+    def _options(
+        self,
+        plan: TranscriptPlan,
+        tools: list[ToolSchema] | None,
+        file: SessionFile,
+        prompt_path: Path | None,
+    ) -> Any:
+        return build_options(
+            self.settings,
+            cwd=self._workspace.cwd,
+            system_prompt_path=prompt_path,
+            session_id=file.session_id,
+            resume=bool(plan.history),
+            tools=tools,
+        )
 
     def _finish_step(
         self,
@@ -431,24 +448,18 @@ class ClaudeCodeProvider(BaseLLMProvider):
         plan = plan_transcript(
             messages, defer_calls=bool(tools), tool_names=_names(tools)
         )
-        session_id = None
-        last_uuid = None
-        prompt_path = None
-        recorded: list[dict[str, Any]] = []
+
+        async def vacate(file: SessionFile) -> None:
+            """Another step is running on the file; it stays with that one."""
+
+        file, prompt_path = await self._step_files(plan, tools, vacate)
         state = StepStream()
         try:
-            session_id, last_uuid, prompt_path = self._write_step_files(plan, tools)
-            options = build_options(
-                self.settings,
-                cwd=self._workspace.cwd,
-                system_prompt_path=prompt_path,
-                session_id=session_id,
-                tools=tools,
-            )
+            options = self._options(plan, tools, file, prompt_path)
             async with self._slot():
                 prompt = plan.prompt
                 if isinstance(prompt, list):
-                    prompt = _user_message(prompt, session_id or "")
+                    prompt = _user_message(prompt, file.session_id)
                 stream = self._query(prompt=prompt, options=options)
                 try:
                     try:
@@ -466,17 +477,16 @@ class ClaudeCodeProvider(BaseLLMProvider):
                         await _drain(stream)
                 finally:
                     await stream.aclose()
-            if state.session_id and not state.cli_compacted_from:
-                recorded = self._workspace.saved_entries(state.session_id, last_uuid)
+            recorded = _recorded(file, state)
         except CLINotFoundError as exc:
             raise LLMNotConfiguredError(
                 f"Claude Code CLI not found ({exc}). Install the Claude Agent SDK "
                 "or set extra_body.cli_path."
             ) from exc
         finally:
-            self._workspace.cleanup(session_id, prompt_path)
-            if state.session_id and state.session_id != session_id:
-                self._workspace.cleanup(state.session_id, None)
+            self._workspace.cleanup(None, prompt_path)
+            file.follow(state.session_id)
+            file.release()
         self._finish_step(state, plan.prompt, recorded)
 
     async def _complete_chat(
@@ -490,6 +500,17 @@ class ClaudeCodeProvider(BaseLLMProvider):
             usage=dict(self._last_usage),
             model=self.settings.model,
         )
+
+
+def _recorded(file: SessionFile, state: StepStream) -> list[dict[str, Any]]:
+    """What the CLI saved for a finished step; nothing once it compacted."""
+    if not state.session_id:
+        return []
+    file.follow(state.session_id)
+    if state.cli_compacted_from:
+        file.forget()
+        return []
+    return file.read_new()
 
 
 def _names(tools: list[ToolSchema] | None) -> frozenset[str]:

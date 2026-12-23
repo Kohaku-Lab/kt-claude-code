@@ -4,7 +4,6 @@ The CLI resumes the transcript as real prior turns; the prompt becomes the new
 user message of this step.
 """
 
-import hashlib
 import json
 import re
 import uuid
@@ -15,7 +14,8 @@ from typing import Any
 
 from kohakuterrarium.llm.anthropic.format import prepare_messages
 
-from kt_claude_code.images import count_images, fit_images
+from kt_claude_code.images import fit_images
+from kt_claude_code.session_file import CONVERSATION_TYPES, digest
 
 TOOL_PREFIX = "mcp__kt__"
 CONTINUE_PROMPT = "(continue)"
@@ -23,7 +23,6 @@ START_TEXT = "(conversation start)"
 _KEPT_BLOCK_TYPES = frozenset({"text", "image", "document", "tool_use", "tool_result"})
 # Assistant extra field holding the CLI's own transcript entries for that turn.
 TURN_KEY = "_kt_claude_code_turn"
-_RECORDED_ENTRY_TYPES = frozenset({"user", "assistant", "attachment"})
 _DEFERRED = "hook_deferred_tool"
 # The model name the CLI gives the assistant messages it inserts itself.
 _SYNTHETIC_MODEL = "<synthetic>"
@@ -64,7 +63,7 @@ def plan_transcript(
 ) -> TranscriptPlan:
     """Split KT messages into the system prompt, resumable history and a prompt.
 
-    A final user message holding only text becomes the prompt, and so does
+    A final user message without tool results becomes the prompt, and so does
     one answering the single tool call of the assistant turn before it (the
     CLI takes it as the result of its deferred call; it resumes only one).
     That needs the step's tools, so ``defer_calls=False`` turns it off, and the
@@ -88,7 +87,9 @@ def plan_transcript(
         if text is not None:
             history.pop()
             prompt = text
-        elif defer_calls and _answers_calls(history, tool_names):
+        elif not _has_results(content) or (
+            defer_calls and _answers_calls(history, tool_names)
+        ):
             history.pop()
             prompt = content
     return TranscriptPlan(system=system, history=history, prompt=prompt, turns=turns)
@@ -112,8 +113,7 @@ def reply_signature(blocks: list[dict[str, Any]]) -> list[tuple[str, ...]]:
 
 def body_digest(body: list[dict[str, Any]]) -> str:
     """A fingerprint of a body that later edits to its objects cannot change."""
-    raw = json.dumps(body, sort_keys=True, ensure_ascii=False, default=str)
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    return digest(body)
 
 
 def continuation(
@@ -128,41 +128,39 @@ def continuation(
     The CLI last ran a step whose body had ``held_size`` messages and digest
     ``held_digest``; ``reply`` is the signature of its answer and ``pending``
     the tool calls that answer left open. A match needs ``body`` to be that
-    body, that answer, and one new user message answering every pending call;
-    images in it need a fresh step, which resizes them against the request.
+    body, that answer, and one new user message answering every pending call.
     """
     if len(body) != held_size + 2 or body_digest(body[:held_size]) != held_digest:
         return None
     answer, new = body[-2], body[-1]
     if answer["role"] != "assistant" or new["role"] != "user":
         return None
-    if _signature(answer["content"]) != reply or count_images(new["content"]):
+    if _signature(answer["content"]) != reply:
         return None
     results = {
         b.get("tool_use_id") for b in new["content"] if b.get("type") == "tool_result"
     }
     if results != set(pending):
         return None
-    text = _plain_text(new["content"])
-    return text if text is not None else new["content"]
+    [fitted] = fit_images([new])
+    text = _plain_text(fitted["content"])
+    return text if text is not None else fitted["content"]
 
 
 def transcript_entries(
     history: list[dict[str, Any]],
     *,
-    session_id: str,
+    session_id: str = "",
     cwd: str,
     version: str,
     model: str,
     turns: list[dict[str, Any]] | None = None,
     defer_calls: bool = True,
     tool_names: Collection[str] | None = None,
-    extra_images: int = 0,
 ) -> list[dict[str, Any]]:
     """CLI transcript lines for ``history``, chained by ``parentUuid``.
 
-    Inline images are resized to the API limits; ``extra_images`` counts the
-    ones the step's prompt adds.
+    Inline images are resized to the API limits.
 
     An assistant turn that matches a recorded turn (see :func:`record_turn`)
     is replayed from the CLI's own entries, so the request it rebuilds is
@@ -237,7 +235,7 @@ def transcript_entries(
     if defer_calls and history and history[-1]["role"] == "assistant":
         entries.extend(deferred)
     carriers = [e for e in entries if isinstance(e.get("message"), dict)]
-    fitted = fit_images([e["message"] for e in carriers], extra=extra_images)
+    fitted = fit_images([e["message"] for e in carriers])
     for entry, message in zip(carriers, fitted):
         entry["message"] = message
     parent: str | None = None
@@ -277,7 +275,7 @@ def record_turn(
     prompt: str | list[dict[str, Any]], new_entries: list[dict[str, Any]]
 ) -> dict[str, Any] | None:
     """The :data:`TURN_KEY` value for one step, from the entries the CLI saved."""
-    kept = [e for e in new_entries if e.get("type") in _RECORDED_ENTRY_TYPES]
+    kept = [e for e in new_entries if e.get("type") in CONVERSATION_TYPES]
     if len(_entry_blocks(kept, "assistant", "tool_use")) > 1:
         kept = [e for e in kept if not _is_deferred(e)]
     if not any(e["type"] == "assistant" for e in kept):
@@ -334,6 +332,10 @@ def _known(
 ) -> bool:
     """Whether the step has the tool ``call`` names under ``key``."""
     return tool_names is None or kt_tool_name(str(call.get(key))) in tool_names
+
+
+def _has_results(content: list[dict[str, Any]]) -> bool:
+    return any(block.get("type") == "tool_result" for block in content)
 
 
 def _answers_calls(

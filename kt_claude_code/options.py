@@ -43,7 +43,8 @@ def build_options(
     *,
     cwd: str,
     system_prompt_path: Path | None,
-    session_id: str | None,
+    session_id: str,
+    resume: bool,
     tools: list[ToolSchema] | None,
 ) -> ClaudeAgentOptions:
     """Options for one step: no built-in tools, KT tools deferred, KT prompt."""
@@ -67,8 +68,7 @@ def build_options(
         kwargs["effort"] = settings.effort
     if settings.cli_path:
         kwargs["cli_path"] = os.path.expanduser(settings.cli_path)
-    if session_id is not None:
-        kwargs["resume"] = session_id
+    kwargs["resume" if resume else "session_id"] = session_id
     if tools:
         kwargs["mcp_servers"] = {SERVER_NAME: build_mcp_server(tools)}
         kwargs["hooks"] = defer_hooks()
