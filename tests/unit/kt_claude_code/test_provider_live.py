@@ -121,21 +121,6 @@ class TestReuse:
         assert client.disconnected
         assert _leftovers(workspace) == []
 
-    async def test_parallel_results_go_to_the_process_in_one_message(self, workspace):
-        provider, clients = _provider(
-            workspace, _calls("toolu_a", "toolu_b"), _text("Both sunny.")
-        )
-        convo = [{"role": "user", "content": "two cities?"}]
-        await _step(provider, convo, [WEATHER])
-        assert len(provider.last_tool_calls) == 2
-        convo += [_assistant(provider), *_results(provider)]
-        assert await _step(provider, convo, [WEATHER]) == "Both sunny."
-        assert len(clients.clients) == 1
-        [sent] = clients.queries[1]["prompt"]
-        ids = [b["tool_use_id"] for b in sent["message"]["content"]]
-        assert ids == ["toolu_a", "toolu_b"]
-        await provider.close()
-
     async def test_turns_are_recorded_from_the_live_session_file(self, workspace):
         saves = [_saved("hi", 1, "Hello"), _saved("more", 2, "Again")]
         provider, clients = _provider(
@@ -157,6 +142,47 @@ class TestReuse:
 
 
 class TestFreshProcess:
+    @pytest.mark.parametrize("ids", [("c1", "c2"), ("c1", "c2", "c3")])
+    async def test_parallel_results_reach_a_process_without_the_cli_answers(
+        self, workspace, ids
+    ):
+        provider, clients = _provider(
+            workspace,
+            _calls(*ids),
+            _text("All sunny."),
+            _text("Bye."),
+            saves=[_saved_parallel("cities?", ids), [], []],
+        )
+        convo = [{"role": "user", "content": "cities?"}]
+        await _step(provider, convo, [WEATHER])
+        assert [c.id for c in provider.last_tool_calls] == list(ids)
+        # The process holds the CLI's own answers, so it is not kept.
+        assert provider._pool().idle == 0
+        convo += [_assistant(provider)]
+        convo += [
+            {"role": "tool", "tool_call_id": i, "content": f"KT {i}"} for i in ids
+        ]
+        assert await _step(provider, convo, [WEATHER]) == "All sunny."
+        await _settle(provider)
+        old, new = clients.clients
+        assert old.disconnected and not new.disconnected
+        assert clients.queries[1]["prompt"] == "(continue)"
+        # Replayed calls, then KT's result for each of them and no other.
+        transcript = new.startup["transcript"]
+        assert [e["uuid"] for e in transcript[:-1]] == ["u1", *(f"r-{i}" for i in ids)]
+        assert transcript[-1]["message"]["content"] == [
+            {"type": "tool_result", "tool_use_id": i, "content": f"KT {i}"} for i in ids
+        ]
+        # The new process goes on as usual.
+        convo += [
+            _assistant(provider, "All sunny."),
+            {"role": "user", "content": "bye"},
+        ]
+        assert await _step(provider, convo, [WEATHER]) == "Bye."
+        assert len(clients.clients) == 2
+        await provider.close()
+        assert _leftovers(workspace) == []
+
     async def test_regenerating_starts_a_new_process_and_retires_the_old(
         self, workspace
     ):
@@ -390,6 +416,53 @@ class TestClosing:
         assert await _step(provider, [{"role": "user", "content": "hi"}]) == "ok"
         assert calls == ["hi"] and clients.clients == []
         assert provider._pool() is None
+
+
+def _saved_parallel(prompt, ids):
+    """What the CLI saves for parallel calls: it defers the first one and
+    answers the others itself."""
+
+    def entry(kind, uid, content):
+        return {
+            "type": kind,
+            "uuid": uid,
+            "message": {"role": kind, "content": content},
+        }
+
+    calls = [
+        {
+            "type": "tool_use",
+            "id": i,
+            "name": "mcp__kt__weather",
+            "input": {"city": i},
+        }
+        for i in ids
+    ]
+    refusal = "This call did not run. Make it again after that one finishes."
+    return [
+        entry("user", "u1", prompt),
+        *(entry("assistant", f"r-{c['id']}", [c]) for c in calls),
+        {
+            "type": "attachment",
+            "uuid": "d1",
+            "attachment": {"type": "hook_deferred_tool", "toolUseID": ids[0]},
+        },
+        *(
+            entry(
+                "user",
+                f"cli-{i}",
+                [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": i,
+                        "content": refusal,
+                        "is_error": True,
+                    }
+                ],
+            )
+            for i in ids[1:]
+        ),
+    ]
 
 
 def _saved(prompt, uid, text):

@@ -2,7 +2,9 @@
 
 A step that only adds the CLI's own last answer and one new user message to
 the conversation a parked process holds is sent to that process instead of
-a new one, so a tool loop runs on one process rather than one per step.
+a new one, so a tool loop runs on one process rather than one per step. A step
+that made parallel tool calls ends its process: the CLI cannot take their
+results (see ``ClaudeCodeProvider._session_step``).
 """
 
 import asyncio

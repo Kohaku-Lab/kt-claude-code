@@ -39,6 +39,7 @@ CITY = {
 }
 WEATHER = ToolSchema("weather", "Current weather for a city.", CITY)
 LOCAL_TIME = ToolSchema("local_time", "Current local time for a city.", CITY)
+AIR = ToolSchema("air_quality", "Current air quality index for a city.", CITY)
 
 
 def _png(rgb: tuple[int, int, int]) -> str:
@@ -111,14 +112,27 @@ async def test_plain_step_uses_kt_system_prompt_and_cleans_up(provider):
     assert _leftovers(provider) == []
 
 
-async def test_native_tool_round_trip_with_parallel_calls(provider, clients):
+@pytest.mark.parametrize("keep_alive", [300.0, 0.0], ids=["live", "one-shot"])
+@pytest.mark.parametrize("count", [2, 3])
+async def test_native_tool_round_trip_with_parallel_calls(
+    workspace, clients, keep_alive, count
+):
+    provider = ClaudeCodeProvider(
+        model=MODEL, workspace=workspace, keep_alive=keep_alive, client_factory=clients
+    )
+    question = "Weather in Taipei and local time in Tokyo?"
+    answers = {"weather": "29C, code word ZEBRA", "local_time": "21:05"}
+    if count == 3:
+        question = "Weather in Taipei, local time in Tokyo and air quality in Osaka?"
+        answers["air_quality"] = "AQI 57"
+    tools = [WEATHER, LOCAL_TIME, AIR][:count]
     messages = [
         {"role": "system", "content": "Use tools; call independent tools together."},
-        {"role": "user", "content": "Weather in Taipei and local time in Tokyo?"},
+        {"role": "user", "content": question},
     ]
-    await _step(provider, messages, tools=[WEATHER, LOCAL_TIME])
+    await _step(provider, messages, tools=tools)
     calls = provider.last_tool_calls
-    assert {c.name for c in calls} == {"weather", "local_time"}
+    assert sorted(c.name for c in calls) == sorted(answers)
     messages.append(
         {
             "role": "assistant",
@@ -135,13 +149,16 @@ async def test_native_tool_round_trip_with_parallel_calls(provider, clients):
         }
     )
     for c in calls:
-        result = "29C, code word ZEBRA" if c.name == "weather" else "21:05"
-        messages.append({"role": "tool", "tool_call_id": c.id, "content": result})
-    text = await _step(provider, messages, tools=[WEATHER, LOCAL_TIME])
+        messages.append(
+            {"role": "tool", "tool_call_id": c.id, "content": answers[c.name]}
+        )
+    text = await _step(provider, messages, tools=tools)
+    # Every result reached the model, so it asks for none of them again.
     assert provider.last_tool_calls == []
-    assert "21:05" in text
-    # Both results went to the process that asked for the calls.
-    assert clients.started == 1
+    assert "29" in text and "21:05" in text
+    assert count == 2 or "57" in text
+    # The process that asked for the calls cannot take their results.
+    assert clients.started == (2 if keep_alive else 0)
     await provider.close()
     assert _leftovers(provider) == []
 
@@ -252,12 +269,15 @@ async def test_prompt_cache_holds_across_steps(tmp_path, workspace, keep_alive):
         model=MODEL, workspace=workspace, keep_alive=keep_alive, client_factory=clients
     )
     usages: list[dict] = []
+    parallel_steps = 0
     step = llm._one_step
 
     async def record(messages, tools):
+        nonlocal parallel_steps
         async for chunk in step(messages, tools):
             yield chunk
         usages.append(dict(llm.last_usage))
+        parallel_steps += len(llm.last_tool_calls) > 1
 
     llm._one_step = record
 
@@ -284,8 +304,9 @@ async def test_prompt_cache_holds_across_steps(tmp_path, workspace, keep_alive):
     finally:
         await agent.stop()
     assert len(usages) >= 5
-    # One process for the whole conversation, or one per step without keep-alive.
-    assert clients.started == (1 if keep_alive else 0)
+    # One process for the whole conversation, plus one after each step with
+    # parallel calls; or one per step without keep-alive.
+    assert clients.started == (1 + parallel_steps if keep_alive else 0)
     assert _leftovers(llm) == []
     # Every step after the first re-reads almost all of its prompt; without
     # the recorded-turn replay each step re-wrote the whole context.

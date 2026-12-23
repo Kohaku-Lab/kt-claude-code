@@ -122,7 +122,9 @@ processes* below):
 4. The result of a single tool call is sent back as the next step's input,
    answering the deferred call. Results of parallel calls go into the
    transcript instead, followed by a `(continue)` prompt, because the CLI
-   resumes only one deferred call.
+   defers a call only when it is alone: it answers the others itself with an
+   error asking the model to repeat them. The package leaves those errors out
+   of the transcript, so the model sees KT's result for every call.
 5. The transcript, the CLI's saved session and the prompt file are deleted.
 
 Because KT's history is the only state that matters between steps, edit /
@@ -134,11 +136,15 @@ Starting the CLI costs about a second of CPU and ~250 MB each time, and an
 agent's tool loop runs many steps. So after a step the CLI process is not
 closed: it is parked for `keep_alive` seconds. When the next step's history is
 exactly what that process holds plus its own answer and one new user message
-(the tool results, or the user's next message), only that message is sent to
+(a tool result, or the user's next message), only that message is sent to
 it. A tool loop and the following turns then run on one process.
 
+After a step with parallel tool calls the process is closed instead: it holds
+the CLI's own errors for those calls and ignores later results for them. The
+next step starts a fresh process, which still reads the prompt cache.
+
 Anything else (an edited or regenerated turn, compaction, another model,
-system prompt or tool list, a new image) starts a fresh process from the
+system prompt or tool list, a new image) also starts a fresh process from the
 transcript as described above, and the parked one is closed. A parked process
 that has died is replaced transparently. `close()` (which KT calls when an
 agent stops) closes them; they also exit on their own when Python exits.
@@ -180,7 +186,7 @@ logs a warning and reports the pre-compaction prompt size.
   extra prompt tokens the CLI adds.
 - Each idle process holds ~250 MB until `keep_alive` runs out; lower
   `max_idle_sessions` (or set `keep_alive: 0`) on a tight machine.
-- After parallel tool calls on a fresh process, the CLI inserts a short "No
+- After parallel tool calls, the CLI inserts a short "No
   response requested." reply before `(continue)`; the model sees it.
 - A step without tools has a different tool list, so it does not share the
   cache with steps that have tools.

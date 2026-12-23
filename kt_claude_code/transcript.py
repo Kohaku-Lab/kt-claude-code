@@ -160,6 +160,8 @@ def transcript_entries(
     An assistant turn that matches a recorded turn (see :func:`record_turn`)
     is replayed from the CLI's own entries, so the request it rebuilds is
     byte-identical to the one it sent and the prompt cache still applies.
+    Results the CLI wrote itself for the turn's calls are left out
+    (see :func:`_without_cli_results`).
     Without ``defer_calls`` (a step with no tools) deferred-call markers are
     left out: the CLI would try to re-run those calls. They are not part of
     the request, so the cache is unaffected.
@@ -176,7 +178,7 @@ def transcript_entries(
             if turn["prompt"] != CONTINUE_PROMPT:
                 entries.pop()
                 sources.pop()
-            for raw in turn["entries"]:
+            for raw in _without_cli_results(turn["entries"]):
                 if not defer_calls and _is_deferred(raw):
                     continue
                 entries.append(dict(raw))
@@ -240,14 +242,7 @@ def record_turn(
 ) -> dict[str, Any] | None:
     """The :data:`TURN_KEY` value for one step, from the entries the CLI saved."""
     kept = [e for e in new_entries if e.get("type") in _RECORDED_ENTRY_TYPES]
-    calls = [
-        block
-        for e in kept
-        if e["type"] == "assistant"
-        for block in (e.get("message") or {}).get("content") or []
-        if isinstance(block, dict) and block.get("type") == "tool_use"
-    ]
-    if len(calls) > 1:
+    if len(_entry_blocks(kept, "assistant", "tool_use")) > 1:
         kept = [e for e in kept if not _is_deferred(e)]
     if not any(e["type"] == "assistant" for e in kept):
         return None
@@ -309,6 +304,39 @@ def _answers_calls(history: list[dict[str, Any]]) -> bool:
         if b.get("type") == "tool_result"
     ]
     return len(calls) == 1 and results == calls
+
+
+def _without_cli_results(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """A turn's entries minus the results the CLI gave the turn's own calls.
+
+    KT runs the calls after the turn, so a result recorded inside it is never
+    KT's. The CLI defers one call only when it is alone; of parallel calls it
+    answers all but the first with an error asking to make the call again. It
+    keeps the first result of each call, so replaying that error would hide
+    KT's result from the model.
+    """
+    calls = {b.get("id") for b in _entry_blocks(entries, "assistant", "tool_use")}
+    return [
+        e
+        for e in entries
+        if not any(
+            b.get("tool_use_id") in calls
+            for b in _entry_blocks([e], "user", "tool_result")
+        )
+    ]
+
+
+def _entry_blocks(
+    entries: list[dict[str, Any]], entry_type: str, block_type: str
+) -> list[dict[str, Any]]:
+    """The ``block_type`` blocks in the ``entry_type`` entries of a transcript."""
+    return [
+        block
+        for e in entries
+        if e.get("type") == entry_type
+        for block in (e.get("message") or {}).get("content") or []
+        if isinstance(block, dict) and block.get("type") == block_type
+    ]
 
 
 def _is_deferred(entry: dict[str, Any]) -> bool:

@@ -339,6 +339,8 @@ class ClaudeCodeProvider(BaseLLMProvider):
                 if not started and session.held is not None:
                     raise _StaleSession("Claude Code exited while parked")
                 raise RuntimeError("Claude Code exited before finishing the step")
+            # Known before parking, so closing the process also removes its file.
+            session.cli_session_id = state.session_id or session.cli_session_id
             completed = bool(state.session_id) and not state.cli_compacted_from
             recorded: list[dict[str, Any]] = []
             if completed:
@@ -347,7 +349,11 @@ class ClaudeCodeProvider(BaseLLMProvider):
                 )
             tail = next((e["uuid"] for e in reversed(recorded) if e.get("uuid")), None)
             self._finish_step(state, prompt, recorded)
-            if completed and reuse:
+            # Of parallel calls the CLI answers all but the first itself, with
+            # an error asking the model to repeat them, and ignores a later
+            # result for those. Only a new process can be given KT's results.
+            parallel = len(self._last_tool_calls) > 1
+            if completed and reuse and not parallel:
                 blocks = state.content_blocks()
                 pending = frozenset(safe_tool_id(c.id) for c in self._last_tool_calls)
                 session.advance(

@@ -363,6 +363,57 @@ class TestReplay:
         assert entries[2]["message"]["content"][0]["type"] == "tool_result"
         assert [u for _k, u in kinds[3:]] == ["s1", "c1", "r2"]
 
+    def test_results_the_cli_gave_parallel_calls_are_not_replayed(self):
+        def cli_result(call_id):
+            content = "This call did not run. Make it again."
+            return [
+                {
+                    "type": "tool_result",
+                    "tool_use_id": call_id,
+                    "content": content,
+                    "is_error": True,
+                }
+            ]
+
+        # c0 was answered by KT: its result is the prompt of this turn.
+        earlier = [{"type": "tool_result", "tool_use_id": "c0", "content": "28C"}]
+        turn = {
+            "prompt": earlier,
+            "entries": [
+                _cli("user", earlier, uid="u1"),
+                _cli("assistant", [_tool_use("c1")], uid="r1"),
+                _cli("assistant", [_tool_use("c2")], uid="r2"),
+                _cli("assistant", [_tool_use("c3")], uid="r3"),
+                _cli("user", cli_result("c2"), uid="x2"),
+                _cli("user", cli_result("c3"), uid="x3"),
+                _cli("attachment", uid="a1", attachment={"type": "date"}),
+            ],
+        }
+        plan, entries = _entries(
+            [
+                {"role": "user", "content": "go"},
+                {"role": "assistant", "content": "", "tool_calls": [_call("c0")]},
+                {"role": "tool", "tool_call_id": "c0", "content": "28C"},
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [_call("c1"), _call("c2"), _call("c3")],
+                    TURN_KEY: turn,
+                },
+                {"role": "tool", "tool_call_id": "c1", "content": "29C"},
+                {"role": "tool", "tool_call_id": "c2", "content": "30C"},
+                {"role": "tool", "tool_call_id": "c3", "content": "31C"},
+            ]
+        )
+        assert plan.prompt == CONTINUE_PROMPT
+        assert [e["uuid"] for e in entries[2:-1]] == ["u1", "r1", "r2", "r3", "a1"]
+        results = entries[-1]["message"]["content"]
+        assert [(b["tool_use_id"], b["content"]) for b in results] == [
+            ("c1", "29C"),
+            ("c2", "30C"),
+            ("c3", "31C"),
+        ]
+
     def test_tool_result_prompt_turn_replaces_the_result_entry(self):
         call_turn = {
             "prompt": "weather?",
