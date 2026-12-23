@@ -183,6 +183,25 @@ class TestFreshProcess:
         await provider.close()
         assert _leftovers(workspace) == []
 
+    async def test_a_call_to_a_tool_the_step_lacks_does_not_block_the_next_steps(
+        self, workspace
+    ):
+        saved = _saved_parallel("weather?", ("c1",))
+        saved[2]["attachment"]["toolName"] = "mcp__kt__weather"
+        provider, clients = _provider(
+            workspace, _calls("c1"), _text("Fine."), saves=[saved, []]
+        )
+        convo = [{"role": "user", "content": "weather?"}]
+        await _step(provider, convo, [CLOCK])
+        convo += [_assistant(provider), *_results(provider, "Tool not registered")]
+        convo += [{"role": "user", "content": "never mind"}]
+        assert await _step(provider, convo, [CLOCK]) == "Fine."
+        assert len(clients.clients) == 2
+        assert clients.queries[1]["prompt"] == "(continue)"
+        transcript = clients.clients[1].startup["transcript"]
+        assert [e["type"] for e in transcript] == ["user", "assistant", "user"]
+        await provider.close()
+
     async def test_regenerating_starts_a_new_process_and_retires_the_old(
         self, workspace
     ):

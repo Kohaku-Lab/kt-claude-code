@@ -124,7 +124,8 @@ processes* below):
    transcript instead, followed by a `(continue)` prompt, because the CLI
    defers a call only when it is alone: it answers the others itself with an
    error asking the model to repeat them. The package leaves those errors out
-   of the transcript, so the model sees KT's result for every call.
+   of the transcript, so the model sees KT's result for every call. A call to a
+   tool the step does not have goes the same way: the CLI refuses to resume it.
 5. The transcript, the CLI's saved session and the prompt file are deleted.
 
 Because KT's history is the only state that matters between steps, edit /

@@ -8,6 +8,7 @@ import hashlib
 import json
 import re
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
@@ -56,14 +57,19 @@ class TranscriptPlan:
 
 
 def plan_transcript(
-    messages: list[dict[str, Any]], *, defer_calls: bool = True
+    messages: list[dict[str, Any]],
+    *,
+    defer_calls: bool = True,
+    tool_names: Collection[str] | None = None,
 ) -> TranscriptPlan:
     """Split KT messages into the system prompt, resumable history and a prompt.
 
     A final user message holding only text becomes the prompt, and so does
     one answering the single tool call of the assistant turn before it (the
     CLI takes it as the result of its deferred call; it resumes only one).
-    That needs the step's tools, so ``defer_calls=False`` turns it off.
+    That needs the step's tools, so ``defer_calls=False`` turns it off, and the
+    called tool must be one of ``tool_names`` (``None``: any), because the CLI
+    refuses to resume a call to a tool it does not have.
     Anything else stays in history and the prompt is :data:`CONTINUE_PROMPT`.
     """
     turns = [
@@ -82,7 +88,7 @@ def plan_transcript(
         if text is not None:
             history.pop()
             prompt = text
-        elif defer_calls and _answers_calls(history):
+        elif defer_calls and _answers_calls(history, tool_names):
             history.pop()
             prompt = content
     return TranscriptPlan(system=system, history=history, prompt=prompt, turns=turns)
@@ -150,6 +156,7 @@ def transcript_entries(
     model: str,
     turns: list[dict[str, Any]] | None = None,
     defer_calls: bool = True,
+    tool_names: Collection[str] | None = None,
     extra_images: int = 0,
 ) -> list[dict[str, Any]]:
     """CLI transcript lines for ``history``, chained by ``parentUuid``.
@@ -163,8 +170,9 @@ def transcript_entries(
     Results the CLI wrote itself for the turn's calls are left out
     (see :func:`_without_cli_results`).
     Without ``defer_calls`` (a step with no tools) deferred-call markers are
-    left out: the CLI would try to re-run those calls. They are not part of
-    the request, so the cache is unaffected.
+    left out: the CLI would try to re-run those calls. So are recorded ones of
+    tools outside ``tool_names``. They are not part of the request, so the cache
+    is unaffected.
     """
     now = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
     timestamp = now.replace("+00:00", "Z")
@@ -179,7 +187,9 @@ def transcript_entries(
                 entries.pop()
                 sources.pop()
             for raw in _without_cli_results(turn["entries"]):
-                if not defer_calls and _is_deferred(raw):
+                if _is_deferred(raw) and not (
+                    defer_calls and _known(raw["attachment"], tool_names, "toolName")
+                ):
                     continue
                 entries.append(dict(raw))
                 sources.append(None)
@@ -293,17 +303,30 @@ def _replaces_prompt(
     return _plain_text(last["content"]) == prompt
 
 
-def _answers_calls(history: list[dict[str, Any]]) -> bool:
+def _known(
+    call: dict[str, Any], tool_names: Collection[str] | None, key: str = "name"
+) -> bool:
+    """Whether the step has the tool ``call`` names under ``key``."""
+    return tool_names is None or kt_tool_name(str(call.get(key))) in tool_names
+
+
+def _answers_calls(
+    history: list[dict[str, Any]], tool_names: Collection[str] | None
+) -> bool:
     """Whether the last message answers the one tool call of the turn before."""
     if len(history) < 2 or history[-2]["role"] != "assistant":
         return False
-    calls = [b.get("id") for b in history[-2]["content"] if b.get("type") == "tool_use"]
+    calls = [b for b in history[-2]["content"] if b.get("type") == "tool_use"]
     results = [
         b.get("tool_use_id")
         for b in history[-1]["content"]
         if b.get("type") == "tool_result"
     ]
-    return len(calls) == 1 and results == calls
+    return (
+        len(calls) == 1
+        and results == [calls[0].get("id")]
+        and _known(calls[0], tool_names)
+    )
 
 
 def _without_cli_results(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:

@@ -216,8 +216,8 @@ def _tool_use(call_id):
     }
 
 
-def _entries(messages, defer_calls=True):
-    plan = plan_transcript(messages, defer_calls=defer_calls)
+def _entries(messages, defer_calls=True, tool_names=None):
+    plan = plan_transcript(messages, defer_calls=defer_calls, tool_names=tool_names)
     entries = transcript_entries(
         plan.history,
         session_id="new",
@@ -226,6 +226,7 @@ def _entries(messages, defer_calls=True):
         model="haiku",
         turns=plan.turns,
         defer_calls=defer_calls,
+        tool_names=tool_names,
     )
     return plan, entries
 
@@ -472,6 +473,18 @@ class TestDeferredMarkers:
 
     def test_parallel_calls_get_no_marker_and_results_stay_in_history(self):
         plan, entries = self._plan([_call("c1"), _call("c2")])
+        assert plan.prompt == CONTINUE_PROMPT
+        assert [e["type"] for e in entries] == ["user", "assistant", "user"]
+
+    def test_a_call_to_a_tool_the_step_lacks_is_not_resumed(self):
+        # The CLI refuses to resume one, and with it every later step.
+        messages = [
+            {"role": "user", "content": "go"},
+            {"role": "assistant", "content": "", "tool_calls": [_call("c1", "ghost")]},
+            {"role": "tool", "tool_call_id": "c1", "content": "Not registered"},
+            {"role": "user", "content": "never mind"},
+        ]
+        plan, entries = _entries(messages, tool_names={"weather"})
         assert plan.prompt == CONTINUE_PROMPT
         assert [e["type"] for e in entries] == ["user", "assistant", "user"]
 

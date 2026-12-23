@@ -270,7 +270,9 @@ class ClaudeCodeProvider(BaseLLMProvider):
         tools: list[ToolSchema] | None,
     ) -> AsyncIterator[str]:
         """Start a CLI on KT's history; it stays parked when it can continue."""
-        plan = plan_transcript(messages, defer_calls=bool(tools))
+        plan = plan_transcript(
+            messages, defer_calls=bool(tools), tool_names=_names(tools)
+        )
         session_id, last_uuid, prompt_path = self._write_step_files(plan, tools)
         options = build_options(
             self.settings,
@@ -352,8 +354,10 @@ class ClaudeCodeProvider(BaseLLMProvider):
             # Of parallel calls the CLI answers all but the first itself, with
             # an error asking the model to repeat them, and ignores a later
             # result for those. Only a new process can be given KT's results.
-            parallel = len(self._last_tool_calls) > 1
-            if completed and reuse and not parallel:
+            # It also refuses to resume a call to a tool it does not have.
+            calls = self._last_tool_calls
+            resumable = len(calls) <= 1 and all(c.name in _names(tools) for c in calls)
+            if completed and reuse and resumable:
                 blocks = state.content_blocks()
                 pending = frozenset(safe_tool_id(c.id) for c in self._last_tool_calls)
                 session.advance(
@@ -387,6 +391,7 @@ class ClaudeCodeProvider(BaseLLMProvider):
                 model=self.settings.model,
                 turns=plan.turns,
                 defer_calls=bool(tools),
+                tool_names=_names(tools),
                 extra_images=count_images(plan.prompt),
             )
             last_uuid = entries[-1]["uuid"]
@@ -419,7 +424,9 @@ class ClaudeCodeProvider(BaseLLMProvider):
         self, messages: list[dict[str, Any]], tools: list[ToolSchema] | None
     ) -> AsyncIterator[str]:
         """One step on a CLI that exits after it (``keep_alive`` 0)."""
-        plan = plan_transcript(messages, defer_calls=bool(tools))
+        plan = plan_transcript(
+            messages, defer_calls=bool(tools), tool_names=_names(tools)
+        )
         session_id = None
         last_uuid = None
         prompt_path = None
@@ -479,6 +486,11 @@ class ClaudeCodeProvider(BaseLLMProvider):
             usage=dict(self._last_usage),
             model=self.settings.model,
         )
+
+
+def _names(tools: list[ToolSchema] | None) -> frozenset[str]:
+    """The KT names of a step's tools."""
+    return frozenset(tool.name for tool in tools or [])
 
 
 async def _user_message(

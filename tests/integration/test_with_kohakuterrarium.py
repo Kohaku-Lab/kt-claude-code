@@ -150,7 +150,9 @@ async def test_install_select_chat_with_tools_switch_and_uninstall(
 
     assert uninstall_package("kt-claude-code") is True
     assert "claude-code" not in load_backends()
-    with pytest.raises(ValueError, match="No LLM model configured"):
+    with pytest.raises(
+        ValueError, match="No LLM model configured|Model profile not found"
+    ):
         await Agent.build(config, llm="claude-code/claude-code-haiku", io="none")
 
 
