@@ -168,7 +168,9 @@ class TestFreshProcess:
         assert old.disconnected and not new.disconnected
         assert clients.queries[1]["prompt"] == "(continue)"
         # Replayed calls, then KT's result for each of them and no other.
-        transcript = new.startup["transcript"]
+        *transcript, unsent = new.startup["transcript"]
+        # Without it the CLI puts a reply of its own behind the results.
+        assert (unsent["type"], unsent["isApiErrorMessage"]) == ("assistant", True)
         assert [e["uuid"] for e in transcript[:-1]] == ["u1", *(f"r-{i}" for i in ids)]
         assert transcript[-1]["message"]["content"] == [
             {"type": "tool_result", "tool_use_id": i, "content": f"KT {i}"} for i in ids
@@ -198,7 +200,7 @@ class TestFreshProcess:
         assert await _step(provider, convo, [CLOCK]) == "Fine."
         assert len(clients.clients) == 2
         assert clients.queries[1]["prompt"] == "(continue)"
-        transcript = clients.clients[1].startup["transcript"]
+        *transcript, _unsent = clients.clients[1].startup["transcript"]
         assert [e["type"] for e in transcript] == ["user", "assistant", "user"]
         await provider.close()
 

@@ -247,6 +247,32 @@ def transcript_entries(
     return entries
 
 
+def unsent_reply(last: dict[str, Any]) -> dict[str, Any]:
+    """An assistant entry after ``last`` that the CLI leaves out of the request.
+
+    Without one, a transcript ending in a user entry gets a reply from the CLI
+    ("No response requested."), which the model reads as its own words.
+    """
+    entry_uuid = str(uuid.uuid4())
+    return {
+        **last,
+        "type": "assistant",
+        "uuid": entry_uuid,
+        "parentUuid": last["uuid"],
+        "isApiErrorMessage": True,
+        "message": {
+            "role": "assistant",
+            "id": f"msg_kt_{entry_uuid.replace('-', '')[:24]}",
+            "type": "message",
+            "model": _SYNTHETIC_MODEL,
+            "content": [{"type": "text", "text": CONTINUE_PROMPT}],
+            "stop_reason": "stop_sequence",
+            "stop_sequence": "",
+            "usage": {"input_tokens": 0, "output_tokens": 0},
+        },
+    }
+
+
 def record_turn(
     prompt: str | list[dict[str, Any]], new_entries: list[dict[str, Any]]
 ) -> dict[str, Any] | None:

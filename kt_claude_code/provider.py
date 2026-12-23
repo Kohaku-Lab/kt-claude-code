@@ -43,6 +43,7 @@ from kt_claude_code.live import (
 from kt_claude_code.options import StepSettings, build_options, tools_key
 from kt_claude_code.stream import StepStream
 from kt_claude_code.transcript import (
+    CONTINUE_PROMPT,
     TURN_KEY,
     TranscriptPlan,
     conversation,
@@ -51,6 +52,7 @@ from kt_claude_code.transcript import (
     reply_signature,
     safe_tool_id,
     transcript_entries,
+    unsent_reply,
 )
 from kt_claude_code.workspace import Workspace
 
@@ -394,6 +396,8 @@ class ClaudeCodeProvider(BaseLLMProvider):
                 tool_names=_names(tools),
                 extra_images=count_images(plan.prompt),
             )
+            if plan.prompt == CONTINUE_PROMPT and entries[-1]["type"] == "user":
+                entries.append(unsent_reply(entries[-1]))
             last_uuid = entries[-1]["uuid"]
             self._workspace.write_transcript(session_id, entries)
         if plan.system:

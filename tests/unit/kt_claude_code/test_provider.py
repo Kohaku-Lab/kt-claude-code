@@ -165,7 +165,7 @@ class TestOneStep:
         assert await _step(provider, convo) == "Sunny."
         assert fake.calls[1]["prompt"] == "(continue)"
         kinds = [e["type"] for e in fake.calls[1]["transcript"]]
-        assert kinds == ["user", "assistant", "user"]
+        assert kinds == ["user", "assistant", "user", "assistant"]
 
 
 def _saving_query(workspace, fake, saves):

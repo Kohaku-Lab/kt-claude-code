@@ -187,8 +187,8 @@ logs a warning and reports the pre-compaction prompt size.
   extra prompt tokens the CLI adds.
 - Each idle process holds ~250 MB until `keep_alive` runs out; lower
   `max_idle_sessions` (or set `keep_alive: 0`) on a tight machine.
-- After parallel tool calls, the CLI inserts a short "No
-  response requested." reply before `(continue)`; the model sees it.
+- After parallel tool calls, the model reads a short `(continue)` behind the
+  results: the CLI needs a prompt to go on.
 - A step without tools has a different tool list, so it does not share the
   cache with steps that have tools.
 - `temperature`, `top_p`, stop sequences and provider-native tools are not
