@@ -196,7 +196,9 @@ only reads that cache when it sends the same bytes again. The CLI adds its
 own context to a session (environment, model, date, account context) and
 keeps signed thinking, so a plain conversion never matches. After each step
 the package reads back the entries the CLI saved and stores them on the
-assistant message (`_kt_claude_code_turn`, kept in the KT session). The next
+assistant message (`_kt_claude_code_turn`, kept in the KT session). Pictures
+and long texts of the message that began the turn are not stored again: the
+entries name them by their hash, and KT's own message supplies them. The next
 step replays them exactly, as long as the turn and the prompt before it are
 unchanged; an edited turn falls back to a plain conversion. With this, each
 step after the first reads almost all of its prompt from the cache.

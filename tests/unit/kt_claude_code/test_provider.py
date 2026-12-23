@@ -14,7 +14,7 @@ from kohakuterrarium.llm.recovery.errors import ErrorClass
 from kt_claude_code import provider as provider_mod
 from kt_claude_code.errors import ClaudeCodeError
 from kt_claude_code.provider import ClaudeCodeProvider
-from kt_claude_code.transcript import TURN_KEY
+from kt_claude_code.transcript import TURN_KEY, read_turn
 
 from tests.conftest import (
     ScriptedQuery,
@@ -228,7 +228,7 @@ class TestRecordedTurns:
         )
         convo = [{"role": "user", "content": "hi"}]
         assert await _step(provider, convo) == "Hello"
-        turn = provider.last_assistant_extra_fields[TURN_KEY]
+        turn = read_turn(provider.last_assistant_extra_fields[TURN_KEY])
         assert turn["prompt"] == "hi"
         assert [e["uuid"] for e in turn["entries"]] == ["u1", "a1", "r1"]
         convo += [
@@ -244,7 +244,7 @@ class TestRecordedTurns:
         resumed = [e["uuid"] for e in fake.calls[1]["transcript"]]
         assert resumed == ["u1", "a1", "q1", "r1"]
         # Only what the CLI added after KT's transcript belongs to this turn.
-        second = provider.last_assistant_extra_fields[TURN_KEY]
+        second = read_turn(provider.last_assistant_extra_fields[TURN_KEY])
         assert [e["uuid"] for e in second["entries"]] == ["u2", "a2", "r2"]
         # The first step had no transcript; the CLI's own file is removed too.
         await provider.close()

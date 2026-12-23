@@ -15,6 +15,7 @@ from typing import Any
 from kohakuterrarium.llm.anthropic.format import prepare_messages
 
 from kt_claude_code.images import fit_images
+from kt_claude_code.references import references, replace
 from kt_claude_code.session_file import CONVERSATION_TYPES, digest
 
 TOOL_PREFIX = "mcp__kt__"
@@ -71,11 +72,12 @@ def plan_transcript(
     refuses to resume a call to a tool it does not have.
     Anything else stays in history and the prompt is :data:`CONTINUE_PROMPT`.
     """
-    turns = [
-        msg[TURN_KEY]
+    recorded = [
+        read_turn(msg.get(TURN_KEY))
         for msg in messages
-        if msg.get("role") == "assistant" and _valid_turn(msg.get(TURN_KEY))
+        if msg.get("role") == "assistant"
     ]
+    turns = [turn for turn in recorded if turn is not None]
     system, history = conversation(messages)
     history = fit_images(history)
     if history and history[0]["role"] != "user":
@@ -180,7 +182,8 @@ def transcript_entries(
     sources: list[dict[str, Any] | None] = []
     for msg in history:
         turn = _take_turn(pending, msg) if msg["role"] == "assistant" else None
-        if turn is not None and _replaces_prompt(turn, sources):
+        turn = _with_its_texts(turn, sources) if turn is not None else None
+        if turn is not None:
             if turn["prompt"] != CONTINUE_PROMPT:
                 entries.pop()
                 sources.pop()
@@ -274,22 +277,41 @@ def unsent_reply(last: dict[str, Any]) -> dict[str, Any]:
 def record_turn(
     prompt: str | list[dict[str, Any]], new_entries: list[dict[str, Any]]
 ) -> dict[str, Any] | None:
-    """The :data:`TURN_KEY` value for one step, from the entries the CLI saved."""
+    """The :data:`TURN_KEY` value for one step, from the entries the CLI saved.
+
+    Pictures and other long texts of ``prompt`` are references in it. Each entry
+    is a line of JSON, because KT's session does not keep the order of keys.
+    """
     kept = [e for e in new_entries if e.get("type") in CONVERSATION_TYPES]
     if len(_entry_blocks(kept, "assistant", "tool_use")) > 1:
         kept = [e for e in kept if not _is_deferred(e)]
     if not any(e["type"] == "assistant" for e in kept):
         return None
-    return {"prompt": prompt, "entries": kept}
+    names = references(prompt)
+    return {
+        "prompt": replace(prompt, names),
+        "entries": [json.dumps(replace(e, names), ensure_ascii=False) for e in kept],
+    }
 
 
-def _valid_turn(turn: Any) -> bool:
-    return (
-        isinstance(turn, dict)
-        and isinstance(turn.get("prompt"), (str, list))
-        and isinstance(turn.get("entries"), list)
-        and all(isinstance(e, dict) and "uuid" in e for e in turn["entries"])
-    )
+def read_turn(turn: Any) -> dict[str, Any] | None:
+    """A turn :func:`record_turn` made, its entries parsed; ``None`` if it is none.
+
+    Versions up to 0.4.3 stored the entries as objects.
+    """
+    if (
+        not isinstance(turn, dict)
+        or not isinstance(turn.get("prompt"), (str, list))
+        or not isinstance(turn.get("entries"), list)
+    ):
+        return None
+    try:
+        entries = [json.loads(e) if isinstance(e, str) else e for e in turn["entries"]]
+    except json.JSONDecodeError:
+        return None
+    if not all(isinstance(e, dict) and "uuid" in e for e in entries):
+        return None
+    return {"prompt": turn["prompt"], "entries": entries}
 
 
 def _take_turn(
@@ -312,19 +334,25 @@ def _take_turn(
     return None
 
 
-def _replaces_prompt(
+def _with_its_texts(
     turn: dict[str, Any], sources: list[dict[str, Any] | None]
-) -> bool:
-    """Whether the entries before ``turn`` end the way its step began."""
+) -> dict[str, Any] | None:
+    """``turn`` with its references resolved from the message before it.
+
+    ``None`` when the entries before it do not end the way its step began. A
+    turn that holds its texts itself, as older versions recorded it, is fine.
+    """
     prompt = turn["prompt"]
     if prompt == CONTINUE_PROMPT:
-        return True
+        return turn
     last = sources[-1] if sources else None
     if last is None or last["role"] != "user":
-        return False
-    if isinstance(prompt, list):
-        return last["content"] == prompt
-    return _plain_text(last["content"]) == prompt
+        return None
+    said = last["content"] if isinstance(prompt, list) else _plain_text(last["content"])
+    names = references(said)
+    if replace(prompt, names) != replace(said, names):
+        return None
+    return replace(turn, {name: text for text, name in names.items()})
 
 
 def _known(

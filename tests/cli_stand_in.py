@@ -16,6 +16,8 @@ from claude_agent_sdk import ResultMessage, project_key_for_directory
 from tests.conftest import message, result, text_events, tool_events
 
 CHAINED = {"user", "assistant", "attachment", "system"}
+# What every call asks for; its keys are not in alphabetical order.
+CALL_INPUT = {"screen": "main", "area": {"width": 300, "height": 200}}
 
 
 class CliStandIn:
@@ -122,9 +124,16 @@ class _Process:
         events = []
         for index, i in enumerate(ids):
             self._answer(
-                [{"type": "tool_use", "id": i, "name": "mcp__kt__look", "input": {}}]
+                [
+                    {
+                        "type": "tool_use",
+                        "id": i,
+                        "name": "mcp__kt__look",
+                        "input": CALL_INPUT,
+                    }
+                ]
             )
-            events += tool_events(i, "look", {}, index)
+            events += tool_events(i, "look", CALL_INPUT, index)
         marker = {"type": "hook_deferred_tool", "toolUseID": ids[0]}
         self._save("attachment", attachment={**marker, "toolName": "mcp__kt__look"})
         for i in ids[1:]:

@@ -9,12 +9,17 @@ import pytest
 from kt_claude_code.doctor import find_cli, login_status
 from kt_claude_code.provider import ClaudeCodeProvider
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell script")
-
 
 def _fake_cli(tmp_path, stdout: str):
-    script = tmp_path / "claude"
-    script.write_text(f"#!/bin/sh\ncat <<'EOF'\n{stdout}\nEOF\n")
+    """A command that prints ``stdout``, whatever it is asked."""
+    answer = tmp_path / "answer.txt"
+    answer.write_text(stdout + "\n", encoding="utf-8")
+    windows = sys.platform == "win32"
+    script = tmp_path / ("claude.cmd" if windows else "claude")
+    script.write_text(
+        f'@type "{answer}"\n' if windows else f'#!/bin/sh\ncat "{answer}"\n',
+        encoding="utf-8",
+    )
     script.chmod(script.stat().st_mode | stat.S_IEXEC)
     return script
 

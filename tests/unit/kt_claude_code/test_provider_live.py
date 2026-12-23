@@ -10,7 +10,7 @@ from kohakuterrarium.llm.base import ToolSchema
 
 from kt_claude_code import provider as provider_mod
 from kt_claude_code.provider import ClaudeCodeProvider
-from kt_claude_code.transcript import TURN_KEY
+from kt_claude_code.transcript import TURN_KEY, read_turn
 
 from tests.conftest import (
     ScriptedClient,
@@ -124,13 +124,13 @@ class TestReuse:
         )
         convo = [{"role": "user", "content": "hi"}]
         await _step(provider, convo)
-        first = provider.last_assistant_extra_fields[TURN_KEY]
+        first = read_turn(provider.last_assistant_extra_fields[TURN_KEY])
         assert [e["uuid"] for e in first["entries"]] == ["u1", "a1", "r1"]
         convo += [_assistant(provider, "Hello"), {"role": "user", "content": "more"}]
         await _step(provider, convo)
         assert len(clients.clients) == 1
         # Only what the process saved during this step belongs to the turn.
-        second = provider.last_assistant_extra_fields[TURN_KEY]
+        second = read_turn(provider.last_assistant_extra_fields[TURN_KEY])
         assert second["prompt"] == "more"
         assert [e["uuid"] for e in second["entries"]] == ["u2", "a2", "r2"]
         await provider.close()

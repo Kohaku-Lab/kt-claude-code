@@ -10,6 +10,7 @@ from kt_claude_code.transcript import (
     conversation,
     kt_tool_name,
     plan_transcript,
+    read_turn,
     record_turn,
     reply_signature,
     safe_tool_id,
@@ -241,9 +242,13 @@ HELLO_TURN = {
 }
 
 
+def _recorded(prompt, entries):
+    return read_turn(record_turn(prompt, entries))
+
+
 class TestRecordTurn:
     def test_keeps_only_entries_that_build_the_request(self):
-        turn = record_turn(
+        turn = _recorded(
             "hi",
             [
                 _cli("user", "hi", uid="u1"),
@@ -271,9 +276,9 @@ class TestRecordTurn:
             _cli("assistant", [_tool_use("c2")], uid="r2"),
             _cli("attachment", uid="d2", attachment=_deferred("c2")),
         ]
-        parallel = record_turn("go", entries)
+        parallel = _recorded("go", entries)
         assert [e["uuid"] for e in parallel["entries"]] == ["u1", "r1", "r2"]
-        single = record_turn("go", entries[:3])
+        single = _recorded("go", entries[:3])
         assert [e["uuid"] for e in single["entries"]] == ["u1", "r1", "d1"]
 
 
@@ -320,7 +325,12 @@ class TestReplay:
         assert "r1" not in {e["uuid"] for e in entries}
 
     def test_malformed_record_is_ignored(self):
-        for junk in ("x", {"prompt": "hi"}, {"prompt": "hi", "entries": [{}]}):
+        for junk in (
+            "x",
+            {"prompt": "hi"},
+            {"prompt": "hi", "entries": [{}]},
+            {"prompt": "hi", "entries": ["{"]},
+        ):
             _plan, entries = _entries(
                 [
                     {"role": "user", "content": "hi"},
