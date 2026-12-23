@@ -27,7 +27,7 @@ your plan; see [Legal and compliance](https://code.claude.com/docs/en/legal-and-
 
 ## Install
 
-Requires KohakuTerrarium `>=2.2.0,<3.0.0` (`framework:` in `kohaku.yaml`). Version 0.3.0
+Requires KohakuTerrarium `>=2.2.0,<4.0.0` (`framework:` in `kohaku.yaml`). Version 0.3.0
 targets the 2.2 module layout; earlier KohakuTerrarium releases need 0.2.x.
 
 ```bash
