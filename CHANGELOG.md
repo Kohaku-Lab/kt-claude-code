@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.9
+
+- On KohakuTerrarium 3.0 a changed system prompt takes the place of the former one, so a
+  creature changed in Studio follows its new instructions at once. Before, Claude was
+  told the change in a message and could go on trusting the former prompt.
+- Nothing changes on KohakuTerrarium 2.x.
+
 ## 0.4.8
 
 - An error says what is wrong and what helps. KohakuTerrarium 3.0 shows it as a
