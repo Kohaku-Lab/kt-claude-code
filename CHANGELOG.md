@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.4.8
+
+- An error says what is wrong and what helps. KohakuTerrarium 3.0 shows it as a
+  heading with a way out: the command to sign in with, the account page when the
+  plan has ended, another model, or an update of Claude Code.
+- The sign-in it names is `claude auth login`, which works in any terminal. Where
+  no `claude` is on the PATH, it is the CLI that came with the Agent SDK, by its path.
+- A used-up limit of the plan is told apart from a server that is busy. It is no
+  longer asked again at once, and KohakuTerrarium 3.0 knows when it comes back: it
+  waits up to 6 hours, else it says the time.
+- A refusal because of the plan no longer counts as "not signed in".
+- A Claude Code that ends at once shows what it wrote. Before, the error only said
+  "check stderr output".
+- `kt doctor` tells a CLI that is too old from one that is not signed in, and shows
+  the version of the CLI it looked at.
+
 ## 0.4.7
 
 - Without a network, or while the service does not answer, KohakuTerrarium 3.0

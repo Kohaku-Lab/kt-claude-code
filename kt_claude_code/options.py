@@ -2,6 +2,7 @@
 
 import importlib.util
 import os
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,9 @@ from kt_claude_code.tool_bridge import SERVER_NAME, build_mcp_server, defer_hook
 
 logger = get_logger(__name__)
 
+# How much of its stderr an error of a CLI that ended at once shows.
+STDERR_KEPT = 4
+STDERR_CHARS = 300
 EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 DEFAULT_THINKING: dict[str, Any] = {"type": "adaptive", "display": "summarized"}
 # Keep the CLI from adding its own memory, CLAUDE.md, attachments or connectors,
@@ -54,8 +58,16 @@ def cli_env() -> dict[str, str]:
     return env
 
 
-def _log_stderr(line: str) -> None:
-    logger.info("Claude Code wrote to stderr", line=line)
+class Stderr:
+    """Sends what a CLI writes to stderr to the log and keeps the last lines."""
+
+    def __init__(self) -> None:
+        self.last: deque[str] = deque(maxlen=STDERR_KEPT)
+
+    def __call__(self, line: str) -> None:
+        logger.info("Claude Code wrote to stderr", line=line)
+        if line.strip():
+            self.last.append(line.strip()[:STDERR_CHARS])
 
 
 @dataclass(frozen=True)
@@ -84,7 +96,7 @@ def build_options(
         "strict_mcp_config": True,
         "cwd": cwd,
         "env": cli_env(),
-        "stderr": _log_stderr,
+        "stderr": Stderr(),
         "include_partial_messages": True,
         "model": settings.model,
         "thinking": settings.thinking or DEFAULT_THINKING,

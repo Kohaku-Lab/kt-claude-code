@@ -4,8 +4,10 @@ Only the SDK client is scripted; KT's installer, profile resolution, agent
 loop, tool execution, model switching, doctor and uninstall all run for real.
 """
 
+import asyncio
 import dataclasses
 import importlib.util
+import time
 from pathlib import Path
 
 import pytest
@@ -30,6 +32,7 @@ from tests.conftest import (
     ScriptedClients,
     error_reply,
     message,
+    rate_limited,
     result,
     text_events,
     tool_events,
@@ -64,6 +67,29 @@ async def test_without_a_network_kt_waits_and_the_turn_goes_on(tmp_path, workspa
     await agent.start()
     try:
         turn = await agent.run("Are you there?")
+        assert turn.text.strip() == "Back again."
+        assert len(fake.clients) == 2
+    finally:
+        await agent.stop()
+
+
+@pytest.mark.skipif(not KT_WAITS, reason="KohakuTerrarium that does not wait itself")
+async def test_a_used_up_limit_is_waited_for_until_it_comes_back(workspace):
+    fake = ScriptedClients(
+        rate_limited("You've hit your 5-hour limit", resets_at=time.time() + 0.5),
+        message(text_events("Back again.")) + [result()],
+    )
+    provider = provider_mod.ClaudeCodeProvider(
+        "haiku", workspace=workspace, client_factory=fake
+    )
+    # Only the time that the service told ends this wait.
+    config = AgentConfig(
+        name="patient", system_prompt="Go on.", tools=[], outage={"first_wait": 3600}
+    )
+    agent = await Agent.build(config, llm=provider, io="none")
+    await agent.start()
+    try:
+        turn = await asyncio.wait_for(agent.run("Are you there?"), 20)
         assert turn.text.strip() == "Back again."
         assert len(fake.clients) == 2
     finally:

@@ -285,7 +285,7 @@ async def test_not_signed_in_is_a_typed_error(tmp_path, monkeypatch):
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "empty-config"))
     monkeypatch.setenv("ANTHROPIC_API_KEY", "")
     provider = ClaudeCodeProvider(model=MODEL, workspace=Workspace(tmp_path / "ws"))
-    with pytest.raises(LLMNotConfiguredError, match="/login"):
+    with pytest.raises(LLMNotConfiguredError, match="auth login"):
         await _step(provider, [{"role": "user", "content": "hi"}])
 
 
@@ -313,7 +313,7 @@ async def test_model_list_from_the_handshake(isolated_homes):
 async def test_model_list_when_signed_out_is_a_clear_error(tmp_path, monkeypatch):
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "empty-config"))
     monkeypatch.setenv("ANTHROPIC_API_KEY", "")
-    with pytest.raises(ModelListError, match="/login"):
+    with pytest.raises(ModelListError, match="auth login"):
         await list_models(str(tmp_path), ModelListCache())
 
 

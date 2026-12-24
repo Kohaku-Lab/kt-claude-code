@@ -4,51 +4,62 @@ Only the CLI's own ``auth status`` output is read; no credential is touched.
 """
 
 import json
-import os
-import shutil
 import subprocess
 from pathlib import Path
 
-import claude_agent_sdk
 from claude_agent_sdk._cli_version import __cli_version__
 
-from kt_claude_code.errors import LOGIN_HINT
+from kt_claude_code.cli import bundled_cli, find_cli
+from kt_claude_code.errors import signed_out_error, stating
 
 STATUS_TIMEOUT = 30
-
-
-def find_cli(cli_path: str | None = None) -> Path | None:
-    """The CLI the SDK would run: an explicit path, the bundled one, or PATH."""
-    if cli_path:
-        path = Path(os.path.expanduser(cli_path))
-        return path if path.exists() else None
-    bundled = Path(claude_agent_sdk.__file__).parent / "_bundled"
-    for name in ("claude", "claude.exe"):
-        if (bundled / name).exists():
-            return bundled / name
-    found = shutil.which("claude")
-    return Path(found) if found else None
 
 
 def login_status(cli_path: str | None = None) -> str:
     """``"<cli> <version>, signed in via <method> (<plan>)"``; raises if unusable."""
     cli = find_cli(cli_path)
     if cli is None:
-        raise RuntimeError("Claude Code CLI not found")
-    proc = subprocess.run(
-        [str(cli), "auth", "status", "--json"],
-        capture_output=True,
-        text=True,
-        timeout=STATUS_TIMEOUT,
-        check=False,
-    )
+        raise _unusable("Claude Code CLI not found")
+    proc = _run(cli, "auth", "status", "--json")
     try:
-        status = json.loads(proc.stdout or "{}")
-    except json.JSONDecodeError as exc:
-        raise RuntimeError(f"Unreadable `claude auth status` output: {exc}") from exc
-    if not status.get("loggedIn"):
-        raise RuntimeError(f"Claude Code is not signed in. {LOGIN_HINT}")
+        status = json.loads(proc.stdout)
+        signed_in = status.get("loggedIn")
+    except (ValueError, AttributeError) as exc:
+        said = " ".join((proc.stderr or proc.stdout).split())[:300]
+        raise _unusable(
+            f"{cli} does not answer `auth status`, so it may be too old: {said}"
+        ) from exc
+    if not signed_in:
+        raise signed_out_error(RuntimeError)
     method = status.get("authMethod") or "unknown"
     plan = status.get("subscriptionType")
     detail = f"{method} ({plan})" if plan else method
-    return f"Claude Code {__cli_version__} at {cli}, signed in via {detail}"
+    return f"Claude Code {_version(cli)} at {cli}, signed in via {detail}"
+
+
+def _run(cli: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(
+            [str(cli), *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=STATUS_TIMEOUT,
+            check=False,
+            stdin=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise _unusable(f"{cli} does not run: {exc}") from exc
+
+
+def _version(cli: Path) -> str:
+    """The version of ``cli``; the one that came with the SDK is known."""
+    if cli == bundled_cli():
+        return __cli_version__
+    words = _run(cli, "--version").stdout.split()
+    return words[0] if words else "(unknown version)"
+
+
+def _unusable(message: str) -> RuntimeError:
+    return stating(RuntimeError(message), "program", note=message)

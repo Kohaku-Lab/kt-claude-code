@@ -24,7 +24,8 @@ from kt_claude_code.catalog import (
     default_effort,
     signed_out,
 )
-from kt_claude_code.errors import LOGIN_HINT
+from kt_claude_code.cli import login_hint
+from kt_claude_code.errors import missing_cli_error, signed_out_error
 
 logger = get_logger(__name__)
 
@@ -123,24 +124,35 @@ class ModelListCache:
                 "Claude Code did not report its models in time", exc
             ) from exc
         except CLINotFoundError as exc:
-            raise self._failed("Claude Code CLI not found", exc) from exc
+            missing = missing_cli_error(exc).refusal
+            raise self._failed("Claude Code CLI not found", exc, missing) from exc
         except Exception as exc:
-            raise self._failed("Claude Code could not report its models", exc) from exc
+            stated = getattr(exc, "refusal", None)
+            message = "Claude Code could not report its models"
+            raise self._failed(message, exc, stated) from exc
         if signed_out(info):
-            raise self._failed(f"Claude Code is not signed in. {LOGIN_HINT}")
+            unknown = signed_out_error()
+            raise self._failed(str(unknown), refusal=unknown.refusal)
         models = catalog_models(list(info.get("models") or []))
         if not models:
-            raise self._failed(f"Claude Code reported no usable models. {LOGIN_HINT}")
+            raise self._failed(f"Claude Code reported no usable models. {login_hint()}")
         self._lists[cwd] = (self._clock() + self.ttl, models)
         return models
 
     @staticmethod
-    def _failed(message: str, exc: BaseException | None = None) -> ModelListError:
+    def _failed(
+        message: str,
+        exc: BaseException | None = None,
+        refusal: dict[str, str] | None = None,
+    ) -> ModelListError:
         reason = _reason(exc) if exc is not None else ""
         logger.warning(
             "Claude Code model list unavailable", error=message, reason=reason
         )
-        return ModelListError(f"{message} ({reason})" if reason else message)
+        error = ModelListError(f"{message} ({reason})" if reason else message)
+        # What KohakuTerrarium 3.0 tells the user in place of this text.
+        error.refusal = refusal  # type: ignore[attr-defined]
+        return error
 
 
 MODEL_LISTS = ModelListCache()

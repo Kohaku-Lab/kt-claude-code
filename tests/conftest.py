@@ -170,9 +170,9 @@ def error_reply(kind: str, text: str, **result_kwargs: Any) -> list[Any]:
     ]
 
 
-def rate_limited(text: str) -> list[Any]:
+def rate_limited(text: str, resets_at: float = 1700000000) -> list[Any]:
     info = RateLimitInfo(
-        status="rejected", resets_at=1700000000, rate_limit_type="five_hour"
+        status="rejected", resets_at=resets_at, rate_limit_type="five_hour"
     )
     return [
         RateLimitEvent(rate_limit_info=info, uuid="u", session_id="s"),
@@ -234,6 +234,8 @@ class ScriptedClients:
         self.clients: list[ScriptedClient] = []
         self.queries: list[dict[str, Any]] = []
         self.connect_error: BaseException | None = None
+        # Lines each CLI writes to stderr when it starts.
+        self.wrote: list[str] = []
 
     def __call__(self, options: Any) -> "ScriptedClient":
         client = ScriptedClient(self, options, len(self.clients))
@@ -258,6 +260,8 @@ class ScriptedClient:
         self._queue: asyncio.Queue = asyncio.Queue()
 
     async def connect(self) -> None:
+        for line in self.owner.wrote:
+            self.options.stderr(line)
         if self.owner.connect_error is not None:
             raise self.owner.connect_error
         system = self.options.system_prompt

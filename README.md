@@ -14,10 +14,12 @@ stores Claude credentials, never sets `CLAUDE_CONFIG_DIR`, and never calls the
 Messages API itself. You sign in to Claude Code yourself:
 
 ```bash
-claude        # then type /login
+claude auth login
 ```
 
-The SDK's bundled, unmodified `claude` CLI then uses that sign-in. Besides
+Without a `claude` on your PATH, the error of a creature that is not signed in names
+the CLI that came with the SDK. That bundled, unmodified CLI uses the same sign-in
+either way. Besides
 model steps, the package only reads the CLI's own `claude auth status` (for
 `kt doctor`) and the model list the CLI reports when it starts (for the model
 list below).

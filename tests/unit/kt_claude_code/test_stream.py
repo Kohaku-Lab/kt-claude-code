@@ -175,7 +175,7 @@ class TestFallbackAndErrors:
         assert exc.value.error_class is ErrorClass.SERVER
 
     def test_not_signed_in_is_a_configuration_error(self):
-        with pytest.raises(LLMNotConfiguredError, match="/login"):
+        with pytest.raises(LLMNotConfiguredError, match="auth login"):
             _feed(
                 error_reply(
                     "authentication_failed", "Not logged in · Please run /login"
@@ -193,10 +193,12 @@ class TestFallbackAndErrors:
             )
         assert exc.value.error_class is ErrorClass.OVERFLOW
 
-    def test_usage_limit_is_rate_limit_with_reset_note(self):
+    def test_a_used_up_limit_tells_kt_when_it_comes_back(self):
         with pytest.raises(ClaudeCodeError) as exc:
             _feed(rate_limited("You've hit your limit"))
-        assert exc.value.error_class is ErrorClass.RATE_LIMIT
+        # Asking again before that time is of no use.
+        assert exc.value.error_class is ErrorClass.USER_ERROR
+        assert exc.value.body["error"]["resets_at"] == 1700000000
 
     def test_error_result_without_assistant_error(self):
         with pytest.raises(ClaudeCodeError) as exc:

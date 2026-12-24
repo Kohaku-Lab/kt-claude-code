@@ -10,7 +10,10 @@ import re
 from dataclasses import dataclass, replace
 from typing import Any
 
-from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
+from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, ProcessError
+
+from kt_claude_code.errors import broken_cli_error
+from kt_claude_code.options import Stderr
 
 FAMILIES = ("opus", "fable", "sonnet", "haiku")
 PRESET_PREFIX = "claude-code"
@@ -49,9 +52,13 @@ class CatalogModel:
 
 async def fetch_server_info(cwd: str) -> dict[str, Any]:
     """The CLI's handshake answer (starts the CLI in ``cwd``, no model call)."""
-    options = ClaudeAgentOptions(tools=[], setting_sources=[], cwd=cwd)
-    async with ClaudeSDKClient(options) as client:
-        info = await client.get_server_info()
+    stderr = Stderr()
+    options = ClaudeAgentOptions(tools=[], setting_sources=[], cwd=cwd, stderr=stderr)
+    try:
+        async with ClaudeSDKClient(options) as client:
+            info = await client.get_server_info()
+    except ProcessError as exc:
+        raise broken_cli_error(exc, stderr.last) from exc
     return info if isinstance(info, dict) else {}
 
 

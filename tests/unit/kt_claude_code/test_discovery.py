@@ -233,15 +233,16 @@ class TestModelListCache:
 
     async def test_missing_cli_is_a_clear_error(self, warnings):
         cache = ModelListCache(Fetch(CLINotFoundError("no claude")))
-        with pytest.raises(ModelListError, match="Claude Code CLI not found"):
+        with pytest.raises(ModelListError, match="Claude Code CLI not found") as told:
             await cache.get("/ws")
+        assert told.value.refusal["kind"] == "program"
         [(msg, fields)] = warnings.records
         assert msg == "Claude Code model list unavailable"
         assert fields["reason"].startswith("CLINotFoundError: ")
 
     async def test_no_usable_models_points_to_sign_in(self, warnings):
         cache = ModelListCache(Fetch([{"value": "default"}]))
-        with pytest.raises(ModelListError, match="/login"):
+        with pytest.raises(ModelListError, match="auth login"):
             await cache.get("/ws")
         assert warnings.records[0][1]["reason"] == ""
 
@@ -251,8 +252,9 @@ class TestModelListCache:
             "account": {"tokenSource": "none", "apiProvider": "firstParty"},
         }
         cache = ModelListCache(Fetch(signed_out, HANDSHAKE_MODELS))
-        with pytest.raises(ModelListError, match="not signed in.*/login"):
+        with pytest.raises(ModelListError, match="not signed in.*auth login") as told:
             await cache.get("/ws")
+        assert told.value.refusal["kind"] == "sign_in"
         # Not cached: signing in and asking again works.
         assert len(await cache.get("/ws")) > 4
 

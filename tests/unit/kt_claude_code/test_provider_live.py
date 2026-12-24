@@ -3,20 +3,21 @@
 import asyncio
 
 import pytest
-from claude_agent_sdk import CLINotFoundError, SystemMessage
+from claude_agent_sdk import CLINotFoundError, ProcessError, SystemMessage
 
 from kohakuterrarium.errors import LLMNotConfiguredError
 from kohakuterrarium.llm.base import ToolSchema
 
 from kt_claude_code import provider as provider_mod
+from kt_claude_code.errors import ClaudeCodeError
 from kt_claude_code.provider import ClaudeCodeProvider
 from kt_claude_code.transcript import TURN_KEY, read_turn
 
 from tests.conftest import (
     ScriptedClient,
     ScriptedClients,
+    error_reply,
     message,
-    rate_limited,
     result,
     text_events,
     tool_events,
@@ -336,13 +337,22 @@ class TestClosing:
     ):
         provider, clients = _provider(
             workspace,
-            rate_limited("slow down"),
+            error_reply("rate_limit", "slow down"),
             _text("ok"),
             retry_policy={"max_retries": 1},
         )
         assert await _step(provider, [{"role": "user", "content": "hi"}]) == "ok"
         await _settle(provider)
         assert [c.disconnected for c in clients.clients] == [True, False]
+        await provider.close()
+
+    async def test_a_cli_that_ends_at_once_shows_what_it_wrote(self, workspace):
+        provider, clients = _provider(workspace, retry_policy={"max_retries": 0})
+        clients.wrote = ["error: unknown option '--thinking'"]
+        clients.connect_error = ProcessError("Command failed", exit_code=1)
+        with pytest.raises(ClaudeCodeError, match="unknown option") as told:
+            await _step(provider, [{"role": "user", "content": "hi"}])
+        assert told.value.refusal["kind"] == "program"
         await provider.close()
 
     async def test_interrupt_closes_the_process_and_cleans_up(self, workspace):

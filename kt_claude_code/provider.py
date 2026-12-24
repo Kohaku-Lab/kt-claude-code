@@ -16,10 +16,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from claude_agent_sdk import ClaudeSDKClient, CLINotFoundError, query
+from claude_agent_sdk import ClaudeSDKClient, CLINotFoundError, ProcessError, query
 from claude_agent_sdk._cli_version import __cli_version__
 
-from kohakuterrarium.errors import LLMNotConfiguredError
 from kohakuterrarium.llm.base import (
     BaseLLMProvider,
     ChatResponse,
@@ -34,7 +33,7 @@ from kohakuterrarium.utils.logging import get_logger
 from kt_claude_code.beginning import Beginning, Known, known_after
 from kt_claude_code.discovery import list_models
 from kt_claude_code.doctor import login_status
-from kt_claude_code.errors import classify
+from kt_claude_code.errors import broken_cli_error, classify, missing_cli_error
 from kt_claude_code.live import (
     DEFAULT_KEEP_ALIVE,
     DEFAULT_MAX_IDLE,
@@ -332,8 +331,9 @@ class ClaudeCodeProvider(BaseLLMProvider):
                     self._files.drop(file)
 
         file, prompt_path = await self._step_files(plan, telling, vacate)
+        options = self._options(plan, telling, file, prompt_path)
         session = LiveSession(
-            self._client_factory(self._options(plan, telling, file, prompt_path)),
+            self._client_factory(options),
             key,
             file=file,
             prompt_path=prompt_path,
@@ -344,10 +344,10 @@ class ClaudeCodeProvider(BaseLLMProvider):
                 await session.client.connect()
         except CLINotFoundError as exc:
             pool.discard(session)
-            raise LLMNotConfiguredError(
-                f"Claude Code CLI not found ({exc}). Install the Claude Agent SDK "
-                "or set extra_body.cli_path."
-            ) from exc
+            raise missing_cli_error(exc) from exc
+        except ProcessError as exc:
+            pool.discard(session)
+            raise broken_cli_error(exc, options.stderr.last) from exc
         except BaseException:
             pool.discard(session)
             raise
@@ -528,10 +528,11 @@ class ClaudeCodeProvider(BaseLLMProvider):
                     await stream.aclose()
             recorded = _recorded(file, state)
         except CLINotFoundError as exc:
-            raise LLMNotConfiguredError(
-                f"Claude Code CLI not found ({exc}). Install the Claude Agent SDK "
-                "or set extra_body.cli_path."
-            ) from exc
+            raise missing_cli_error(exc) from exc
+        except ProcessError as exc:
+            if state.blocks:
+                raise
+            raise broken_cli_error(exc, options.stderr.last) from exc
         finally:
             self._workspace.cleanup(None, prompt_path)
             file.follow(state.session_id)

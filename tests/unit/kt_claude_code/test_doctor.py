@@ -6,7 +6,8 @@ import sys
 
 import pytest
 
-from kt_claude_code.doctor import find_cli, login_status
+from kt_claude_code.cli import find_cli
+from kt_claude_code.doctor import login_status
 from kt_claude_code.provider import ClaudeCodeProvider
 
 
@@ -39,14 +40,17 @@ def test_signed_in_status_line_names_method_and_plan(tmp_path):
 
 def test_not_signed_in_raises_with_login_hint(tmp_path):
     cli = _fake_cli(tmp_path, json.dumps({"loggedIn": False}))
-    with pytest.raises(RuntimeError, match="/login"):
+    with pytest.raises(RuntimeError, match="auth login") as told:
         login_status(str(cli))
+    assert told.value.refusal["kind"] == "sign_in"
 
 
-def test_unreadable_output_raises(tmp_path):
-    cli = _fake_cli(tmp_path, "not json")
-    with pytest.raises(RuntimeError, match="Unreadable"):
+@pytest.mark.parametrize("answer", ["", "error: unknown command 'auth'"])
+def test_a_cli_without_a_status_may_be_too_old_and_is_not_signed_out(tmp_path, answer):
+    cli = _fake_cli(tmp_path, answer)
+    with pytest.raises(RuntimeError, match="too old") as told:
         login_status(str(cli))
+    assert told.value.refusal["kind"] == "program" and answer in str(told.value)
 
 
 def test_missing_cli(tmp_path):

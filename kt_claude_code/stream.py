@@ -47,6 +47,8 @@ class StepStream:
         self._error_kind: str | None = None
         self._error_text = ""
         self._rate_limit_note = ""
+        self._plan_limit = False
+        self._resets_at: float | None = None
         # Prompt size before the CLI compacted on its own; 0 when it did not.
         self.cli_compacted_from = 0
         # The CLI session that holds this step's saved transcript.
@@ -66,6 +68,10 @@ class StepStream:
         if isinstance(msg, RateLimitEvent):
             info = msg.rate_limit_info
             if getattr(info, "status", "") == "rejected":
+                limit = getattr(info, "rate_limit_type", None)
+                self._resets_at = getattr(info, "resets_at", None)
+                # A server that is merely busy names neither.
+                self._plan_limit = bool(limit or self._resets_at)
                 self._rate_limit_note = (
                     f"usage limit reached ({getattr(info, 'rate_limit_type', '')}, "
                     f"resets at {getattr(info, 'resets_at', '?')})"
@@ -156,6 +162,8 @@ class StepStream:
                 text,
                 status_code=msg.api_error_status,
                 terminal_reason=msg.terminal_reason,
+                plan_limit=self._plan_limit,
+                resets_at=self._resets_at,
             )
         if not self.usage and msg.usage:
             self.usage = merge_usage({}, msg.usage)
