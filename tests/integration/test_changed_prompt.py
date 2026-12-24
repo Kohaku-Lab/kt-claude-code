@@ -9,6 +9,8 @@ import json
 
 import pytest
 
+from kohakuterrarium import Agent
+from kohakuterrarium.core.config.types import AgentConfig
 from kohakuterrarium.llm.base import ToolSchema
 
 from kt_claude_code.provider import ClaudeCodeProvider
@@ -136,3 +138,25 @@ async def test_what_kt_has_told_itself_is_not_told_again(workspace):
     _, sent = await talk.say("three", STAYS + TEAM)
     assert sent == ["one", "answer 0", told, "answer 1", "three"]
     await talk.provider.close()
+
+
+async def test_a_creature_hears_a_change_once_whichever_kt_tells_it(workspace):
+    cli = CliStandIn(*(f"answer {i}" for i in range(9)))
+    provider = ClaudeCodeProvider(
+        "sonnet", workspace=workspace, client_factory=cli.client, query_fn=cli.query
+    )
+    config = AgentConfig(name="moss", system_prompt="You are Moss.")
+    agent = await Agent.build(config, llm=provider, io="headless")
+    await agent.start()
+    try:
+        await agent.run("one")
+        first = cli.system
+        agent.set_system_prompt_section("desk", "## Desk\nThe desk is on floor 3.")
+        await agent.run("two")
+        await agent.run("three")
+        assert cli.system == first and "Desk" not in first
+        told = "\n".join(text for _, text in cli.request)
+        assert told.count("The desk is on floor 3.") == 1
+    finally:
+        await agent.stop()
+        await provider.close()
