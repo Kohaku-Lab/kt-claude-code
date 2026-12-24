@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.5
+
+- Opus 5.6 and Sonnet 5.6 are among the ready models
+  (`claude-code-opus-5.6`, `claude-code-sonnet-5.6`).
+
 ## 0.4.4
 
 - A message with a picture goes to the running Claude Code process, like text.
