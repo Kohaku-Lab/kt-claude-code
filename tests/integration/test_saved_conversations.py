@@ -42,7 +42,7 @@ def _provider(workspace, cli: CliStandIn) -> ClaudeCodeProvider:
     )
 
 
-def _as_0_4_3(prompt, entries):
+def _as_0_4_3(prompt, entries, **_later):
     """The turn as versions up to 0.4.3 recorded it."""
     kinds = ("user", "assistant", "attachment")
     return {"prompt": prompt, "entries": [e for e in entries if e["type"] in kinds]}

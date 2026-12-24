@@ -1,0 +1,138 @@
+"""KT changes the system prompt or the tools while a conversation goes on.
+
+The model must know the current ones, and what the prompt cache holds must stay
+as it was until the conversation begins anew. The CLI is a stand-in that, like
+the real one, prefers the system prompt it saved to the one it is given.
+"""
+
+import json
+
+import pytest
+
+from kohakuterrarium.llm.base import ToolSchema
+
+from kt_claude_code.provider import ClaudeCodeProvider
+
+from tests.cli_stand_in import CliStandIn
+
+LOOK = ToolSchema("look", "A screenshot.", {"type": "object", "properties": {}})
+DRAW = ToolSchema("draw", "A drawing.", {"type": "object", "properties": {}})
+STAYS = "You are Moss.\n\n## Library\nOpen every day. " + "Be friendly. " * 200
+CODE = "\n\n## Code\nThe code is "
+TEAM = "\n\n## Team\nYour channel is `chat`."
+
+
+class Talk:
+    """A conversation that KT saves and reads again between any two steps."""
+
+    def __init__(self, workspace, keep_alive):
+        self.cli = CliStandIn(*(f"answer {i}" for i in range(20)))
+        self.workspace, self.keep_alive = workspace, keep_alive
+        self.history: list[dict] = []
+        self.model = "sonnet"
+        self.restart()
+
+    def restart(self):
+        self.provider = ClaudeCodeProvider(
+            self.model,
+            workspace=self.workspace,
+            client_factory=self.cli.client,
+            query_fn=self.cli.query,
+            keep_alive=self.keep_alive,
+        )
+
+    async def say(self, text, system, tools=(LOOK, DRAW)):
+        """One step; returns the system prompt and the messages it sent."""
+        self.history.append({"role": "user", "content": text})
+        messages = [{"role": "system", "content": system}, *self.history]
+        chunks = [c async for c in self.provider.chat(messages, tools=list(tools))]
+        fields = json.loads(
+            json.dumps(self.provider.last_assistant_extra_fields, sort_keys=True)
+        )
+        self.history.append({"role": "assistant", "content": "".join(chunks), **fields})
+        return self.cli.system, [text for _, text in self.cli.request]
+
+
+def _notes(sent):
+    return [text for text in sent if text.startswith("<system-reminder>")]
+
+
+@pytest.mark.parametrize("restarts", [False, True])
+@pytest.mark.parametrize("keep_alive", [300, 0])
+async def test_a_change_is_told_once_and_the_beginning_stays(
+    workspace, keep_alive, restarts
+):
+    talk = Talk(workspace, keep_alive)
+    first = STAYS + CODE + "7315"
+
+    async def say(text, system, **kwargs):
+        if restarts:
+            await talk.provider.close()
+            talk.restart()
+        return await talk.say(text, system, **kwargs)
+
+    assert await say("one", first) == (first, ["one"])
+    system, before = await say("two", first)
+    assert (system, before) == (first, ["one", "answer 0", "two"])
+
+    # A changed section, and only that one, comes with the next message.
+    system, sent = await say("three", STAYS + CODE + "8842")
+    note = sent[-2]
+    assert system == first
+    assert sent == [*before, "answer 1", note, "three"]
+    assert "The code is 8842" in note and "Library" not in note
+    assert "7315" not in note
+
+    # Once told, it is not told again.
+    before = sent
+    system, sent = await say("four", STAYS + CODE + "8842")
+    assert (system, sent) == (first, [*before, "answer 2", "four"])
+
+    # The creature joins a team, a section ends and a tool is switched off.
+    before = sent
+    system, sent = await say("five", STAYS + TEAM, tools=[LOOK])
+    note = sent[-2]
+    assert (system, sent) == (first, [*before, "answer 3", note, "five"])
+    assert "Your channel is `chat`" in note and "8842" not in note
+    assert "no longer apply: Code" in note
+    assert "do not call them: draw" in note and "look" not in note
+    await talk.provider.close()
+
+
+@pytest.mark.parametrize("keep_alive", [300, 0])
+@pytest.mark.parametrize("why", ["compacted", "new tool", "model"])
+async def test_a_new_beginning_has_the_current_prompt_and_nothing_old(
+    workspace, keep_alive, why
+):
+    talk = Talk(workspace, keep_alive)
+    now, tools = STAYS + CODE + "8842", [LOOK]
+    await talk.say("one", STAYS + CODE + "7315", tools)
+    _, sent = await talk.say("two", now, tools)
+    assert len(_notes(sent)) == 1
+    expected = ["one", "answer 0", "two", "answer 1", "three"]
+    if why == "compacted":
+        talk.history[:2] = [{"role": "user", "content": "Summary."}]
+        expected = ["Summary.", *expected[2:]]
+    elif why == "new tool":
+        tools = [LOOK, DRAW]
+    else:
+        await talk.provider.close()
+        talk.model = "opus"
+        talk.restart()
+    assert await talk.say("three", now, tools) == (now, expected)
+    # It goes on from there like any other conversation.
+    system, sent = await talk.say("four", now + TEAM, tools)
+    assert system == now
+    [note] = _notes(sent)
+    assert sent == [*expected, "answer 2", note, "four"]
+    await talk.provider.close()
+
+
+async def test_what_kt_has_told_itself_is_not_told_again(workspace):
+    talk = Talk(workspace, 300)
+    await talk.say("one", STAYS)
+    told = f"Your instructions changed:{TEAM}\n\ntwo"
+    _, sent = await talk.say(told, STAYS)
+    _, sent = await talk.say("three", STAYS + TEAM)
+    assert sent == ["one", "answer 0", told, "answer 1", "three"]
+    await talk.provider.close()

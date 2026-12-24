@@ -25,11 +25,12 @@ from kt_claude_code.workspace import Workspace
 
 @pytest.fixture(autouse=True)
 def isolated_homes(request, tmp_path, monkeypatch):
-    """KT config and the CLI projects dir both under tmp.
+    """KT config, the CLI projects dir and Codex' own home under tmp.
 
     Live tests keep the real CLI config so the user's own sign-in applies.
     """
     monkeypatch.setenv("KT_CONFIG_DIR", str(tmp_path / "kt"))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
     if request.node.get_closest_marker("live") is None:
         monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
     return tmp_path

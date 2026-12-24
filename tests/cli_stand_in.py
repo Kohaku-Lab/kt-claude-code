@@ -1,8 +1,8 @@
 """A stand-in for the CLI that keeps its session file the way the real one does.
 
 It resumes a file by following ``parentUuid`` from the last entry, appends each
-message, answer and deferred call, and answers parallel calls itself. So a test
-can ask what conversation a process would send, and what KT had to write for it.
+message, answer and deferred call, and answers parallel calls itself. It saves the
+system prompt with the first message, and prefers the saved one. So a test can ask what conversation a process would send, and what KT had to write for it.
 """
 
 import json
@@ -30,6 +30,8 @@ class CliStandIn:
         self.written: list[str] = []
         self.prompts: list[Any] = []
         self.sent: list[tuple[str, Any]] = []
+        # The system prompt last sent to the model.
+        self.system = ""
         self._left: dict[str, bytes] = {}
 
     def client(self, options: Any) -> "_Process":
@@ -73,6 +75,8 @@ class _Process:
         self._messages: list[tuple[str, Any]] = []
         self._out: list[Any] = []
         self._tail: str | None = None
+        self._system = ""
+        self._saved_system = False
 
     @property
     def path(self) -> Path:
@@ -82,6 +86,9 @@ class _Process:
 
     async def connect(self) -> None:
         self.running = True
+        prompt = self.options.system_prompt
+        if isinstance(prompt, dict):
+            self._system = Path(prompt["path"]).read_text(encoding="utf-8")
         if not self.options.resume:
             return
         now, before = self.path.read_bytes(), self.cli._left.get(self.sid, b"")
@@ -94,6 +101,10 @@ class _Process:
         while at is not None:
             chain.append(by_uuid[at])
             at = by_uuid[at]["parentUuid"]
+        for entry in reversed(chain):
+            saved = entry.get("attachment") or {}
+            if saved.get("type") == "prompt_snapshot":
+                [self._system], self._saved_system = saved["systemPrompt"], True
         self._messages = [
             (e["type"], e["message"]["content"])
             for e in reversed(chain)
@@ -107,7 +118,12 @@ class _Process:
             prompt = only["message"]["content"]
         self.cli.prompts.append(prompt)
         self._save("user", message={"role": "user", "content": prompt})
+        if not self._saved_system:
+            snapshot = {"type": "prompt_snapshot", "systemPrompt": [self._system]}
+            self._save("attachment", attachment=snapshot)
+            self._saved_system = True
         self._messages.append(("user", prompt))
+        self.cli.system = self._system
         self.cli.sent = list(self._messages)
         reply = self.cli.replies.pop(0)
         if isinstance(reply, str):

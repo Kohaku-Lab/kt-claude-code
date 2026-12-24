@@ -14,6 +14,7 @@ from typing import Any
 
 from kohakuterrarium.llm.anthropic.format import prepare_messages
 
+from kt_claude_code.beginning import Known, began_at
 from kt_claude_code.images import fit_images
 from kt_claude_code.references import references, replace
 from kt_claude_code.session_file import CONVERSATION_TYPES, digest
@@ -25,6 +26,8 @@ _KEPT_BLOCK_TYPES = frozenset({"text", "image", "document", "tool_use", "tool_re
 # Assistant extra field holding the CLI's own transcript entries for that turn.
 TURN_KEY = "_kt_claude_code_turn"
 _DEFERRED = "hook_deferred_tool"
+# The CLI's record of the system prompt, which it prefers to the current one.
+_PROMPT = "prompt_snapshot"
 # The model name the CLI gives the assistant messages it inserts itself.
 _SYNTHETIC_MODEL = "<synthetic>"
 _UNSAFE_ID = re.compile(r"[^a-zA-Z0-9_-]")
@@ -61,6 +64,7 @@ def plan_transcript(
     *,
     defer_calls: bool = True,
     tool_names: Collection[str] | None = None,
+    beginning: str | None = None,
 ) -> TranscriptPlan:
     """Split KT messages into the system prompt, resumable history and a prompt.
 
@@ -71,13 +75,13 @@ def plan_transcript(
     called tool must be one of ``tool_names`` (``None``: any), because the CLI
     refuses to resume a call to a tool it does not have.
     Anything else stays in history and the prompt is :data:`CONTINUE_PROMPT`.
+    Turns before the one that began with ``beginning`` (``None``: all of them)
+    lose the prompt they were recorded with and what they told of its changes.
     """
-    recorded = [
-        read_turn(msg.get(TURN_KEY))
-        for msg in messages
-        if msg.get("role") == "assistant"
-    ]
-    turns = [turn for turn in recorded if turn is not None]
+    turns = recorded_turns(messages)
+    first = began_at(turns, beginning)
+    old = len(turns) if first is None else first
+    turns = [_without_prompt(turn) for turn in turns[:old]] + turns[old:]
     system, history = conversation(messages)
     history = fit_images(history)
     if history and history[0]["role"] != "user":
@@ -95,6 +99,28 @@ def plan_transcript(
             history.pop()
             prompt = content
     return TranscriptPlan(system=system, history=history, prompt=prompt, turns=turns)
+
+
+def recorded_turns(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The turns :func:`record_turn` put on ``messages``, oldest first."""
+    recorded = [
+        read_turn(msg.get(TURN_KEY))
+        for msg in messages
+        if msg.get("role") == "assistant"
+    ]
+    return [turn for turn in recorded if turn is not None]
+
+
+def with_note(
+    prompt: str | list[dict[str, Any]], note: str
+) -> str | list[dict[str, Any]]:
+    """``prompt`` with ``note`` as a block of its own, behind any tool results."""
+    if not note:
+        return prompt
+    blocks = [_text(prompt)] if isinstance(prompt, str) else prompt
+    results = [b for b in blocks if b.get("type") == "tool_result"]
+    rest = [b for b in blocks if b.get("type") != "tool_result"]
+    return [*results, _text(note), *rest]
 
 
 def conversation(
@@ -275,12 +301,19 @@ def unsent_reply(last: dict[str, Any]) -> dict[str, Any]:
 
 
 def record_turn(
-    prompt: str | list[dict[str, Any]], new_entries: list[dict[str, Any]]
+    prompt: str | list[dict[str, Any]],
+    new_entries: list[dict[str, Any]],
+    *,
+    known: Known | None = None,
+    note: str = "",
+    begins: bool = False,
 ) -> dict[str, Any] | None:
     """The :data:`TURN_KEY` value for one step, from the entries the CLI saved.
 
     Pictures and other long texts of ``prompt`` are references in it. Each entry
     is a line of JSON, because KT's session does not keep the order of keys.
+    ``known`` is what the model knows after the step and ``note`` what it was told
+    in it; a turn that ``begins`` holds the beginning too.
     """
     kept = [e for e in new_entries if e.get("type") in CONVERSATION_TYPES]
     if len(_entry_blocks(kept, "assistant", "tool_use")) > 1:
@@ -288,10 +321,14 @@ def record_turn(
     if not any(e["type"] == "assistant" for e in kept):
         return None
     names = references(prompt)
-    return {
-        "prompt": replace(prompt, names),
-        "entries": [json.dumps(replace(e, names), ensure_ascii=False) for e in kept],
-    }
+    turn: dict[str, Any] = {"prompt": replace(prompt, names)}
+    if known is not None:
+        turn["known"] = known.record(note)
+        if begins:
+            turn["beginning"] = known.beginning.record()
+            names = names | references(known.beginning.system)
+    turn["entries"] = [json.dumps(replace(e, names), ensure_ascii=False) for e in kept]
+    return turn
 
 
 def read_turn(turn: Any) -> dict[str, Any] | None:
@@ -311,7 +348,13 @@ def read_turn(turn: Any) -> dict[str, Any] | None:
         return None
     if not all(isinstance(e, dict) and "uuid" in e for e in entries):
         return None
-    return {"prompt": turn["prompt"], "entries": entries}
+    read = {"prompt": turn["prompt"], "entries": entries}
+    read |= {
+        k: turn[k] for k in ("known", "beginning") if isinstance(turn.get(k), dict)
+    }
+    system = read.get("beginning", {}).get("system")
+    texts = {name: text for text, name in references(system).items()}
+    return {**read, "entries": replace(entries, texts)}
 
 
 def _take_turn(
@@ -353,6 +396,22 @@ def _with_its_texts(
     if replace(prompt, names) != replace(said, names):
         return None
     return replace(turn, {name: text for text, name in names.items()})
+
+
+def _without_prompt(turn: dict[str, Any]) -> dict[str, Any]:
+    """``turn`` without the prompt it was recorded with and the note of a change."""
+    note = turn.get("known", {}).get("note")
+    entries = []
+    for entry in turn["entries"]:
+        if (entry.get("attachment") or {}).get("type") == _PROMPT:
+            continue
+        message = entry.get("message") or {}
+        content = message.get("content")
+        if note and entry.get("type") == "user" and isinstance(content, list):
+            content = [b for b in content if b != _text(note)]
+            entry = {**entry, "message": {**message, "content": content}}
+        entries.append(entry)
+    return {**turn, "entries": entries}
 
 
 def _known(

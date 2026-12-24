@@ -63,7 +63,7 @@ class Workspace:
     def write_system_prompt(self, text: str) -> Path:
         """Write the system prompt to a unique file; returns its path."""
         path = self.root / f"system-{uuid.uuid4().hex}.md"
-        path.write_text(text, encoding="utf-8")
+        path.write_text(text, encoding="utf-8", newline="\n")
         return path
 
     def cleanup(self, session_id: str | None, prompt_path: Path | None) -> None:

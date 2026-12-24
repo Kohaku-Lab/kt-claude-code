@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.6
+
+- The model follows a system prompt that changes during a conversation. Before,
+  it went on with the first one: a creature that joined a team, a plugin that was
+  switched on or a record that changed did not reach it.
+- A change does not throw the prompt cache away: the changed sections come with
+  the next message, once. The prompt itself is renewed after a compaction, with
+  another model, and when a new tool joins the list.
+- A tool that is switched off stays in the cached list and the model is told not
+  to call it. KohakuTerrarium refuses the call in any case.
+- A conversation saved by an earlier version is read from the start once, at its
+  first step with this version.
+
 ## 0.4.5
 
 - Opus 5.6 and Sonnet 5.6 are among the ready models

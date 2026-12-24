@@ -12,6 +12,7 @@ import asyncio
 import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import aclosing, asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,7 @@ from kohakuterrarium.llm.recovery.errors import RetryPolicy, backoff_delay
 from kohakuterrarium.llm.stream.replay import ReplayFilter
 from kohakuterrarium.utils.logging import get_logger
 
+from kt_claude_code.beginning import Beginning, Known, known_after
 from kt_claude_code.discovery import list_models
 from kt_claude_code.doctor import login_status
 from kt_claude_code.errors import classify
@@ -40,7 +42,7 @@ from kt_claude_code.live import (
     LiveSession,
     SessionPool,
 )
-from kt_claude_code.options import StepSettings, build_options, tools_key
+from kt_claude_code.options import StepSettings, build_options
 from kt_claude_code.session_file import SessionFile, SessionFiles
 from kt_claude_code.stream import StepStream
 from kt_claude_code.transcript import (
@@ -50,10 +52,12 @@ from kt_claude_code.transcript import (
     conversation,
     plan_transcript,
     record_turn,
+    recorded_turns,
     reply_signature,
     safe_tool_id,
     transcript_entries,
     unsent_reply,
+    with_note,
 )
 from kt_claude_code.workspace import Workspace
 
@@ -78,6 +82,20 @@ _POOLS: (
 
 class _StaleSession(Exception):
     """A parked CLI process that failed before answering; a fresh one may work."""
+
+
+@dataclass(frozen=True)
+class _Telling:
+    """What the model knows after a step, and what the step tells it."""
+
+    known: Known
+    note: str = ""
+    # Whether the history does not hold the turn the conversation began with.
+    begins: bool = False
+
+    @property
+    def beginning(self) -> Beginning:
+        return self.known.beginning
 
 
 class ClaudeCodeProvider(BaseLLMProvider):
@@ -248,29 +266,49 @@ class ClaudeCodeProvider(BaseLLMProvider):
         self._last_tool_calls = []
         self._last_usage = {}
         self._last_assistant_extra_fields = {}
+        system, body = conversation(messages)
+        telling = self._telling(messages, system, body, tools)
         pool = self._pool()
         if pool is None:
-            async with aclosing(self._oneshot_step(messages, tools)) as step:
+            async with aclosing(self._oneshot_step(messages, telling)) as step:
                 async for text in step:
                     yield text
             return
-        system, body = conversation(messages)
-        key = (self.settings, self._workspace.cwd, system, tools_key(tools))
+        key = (self.settings, self._workspace.cwd, telling.beginning)
         leased = pool.lease(key, body)
         if leased is not None:
             session, prompt = leased
+            told = session.known.told(self.settings.model, system, tools, body)
+            held = _Telling(*told, begins=telling.begins) if told else telling
             try:
                 async with aclosing(
-                    self._session_step(pool, session, prompt, body, tools)
+                    self._session_step(pool, session, prompt, body, held)
                 ) as step:
                     async for text in step:
                         yield text
                 return
             except _StaleSession as exc:
                 logger.debug("Parked Claude Code process failed", error=str(exc))
-        async with aclosing(self._fresh_step(pool, key, messages, body, tools)) as step:
+        async with aclosing(
+            self._fresh_step(pool, key, messages, body, telling)
+        ) as step:
             async for text in step:
                 yield text
+
+    def _telling(
+        self,
+        messages: list[dict[str, Any]],
+        system: str,
+        body: list[dict[str, Any]],
+        tools: list[ToolSchema] | None,
+    ) -> _Telling:
+        """Go on with the beginning the history has, or begin anew."""
+        model = self.settings.model
+        known = known_after(recorded_turns(messages))
+        told = known.told(model, system, tools, body) if known else None
+        if told is None:
+            return _Telling(Known.start(model, system, tools), begins=True)
+        return _Telling(*told)
 
     async def _fresh_step(
         self,
@@ -278,12 +316,10 @@ class ClaudeCodeProvider(BaseLLMProvider):
         key: tuple[Any, ...],
         messages: list[dict[str, Any]],
         body: list[dict[str, Any]],
-        tools: list[ToolSchema] | None,
+        telling: _Telling,
     ) -> AsyncIterator[str]:
         """Start a CLI on KT's history; it stays parked when it can continue."""
-        plan = plan_transcript(
-            messages, defer_calls=bool(tools), tool_names=_names(tools)
-        )
+        plan = _plan(messages, telling)
 
         async def vacate(file: SessionFile) -> None:
             old = file.session
@@ -295,9 +331,9 @@ class ClaudeCodeProvider(BaseLLMProvider):
                 if file.busy:
                     self._files.drop(file)
 
-        file, prompt_path = await self._step_files(plan, tools, vacate)
+        file, prompt_path = await self._step_files(plan, telling, vacate)
         session = LiveSession(
-            self._client_factory(self._options(plan, tools, file, prompt_path)),
+            self._client_factory(self._options(plan, telling, file, prompt_path)),
             key,
             file=file,
             prompt_path=prompt_path,
@@ -317,7 +353,9 @@ class ClaudeCodeProvider(BaseLLMProvider):
             raise
         continues = bool(body) and body[-1]["role"] == "user"
         async with aclosing(
-            self._session_step(pool, session, plan.prompt, body, tools, reuse=continues)
+            self._session_step(
+                pool, session, plan.prompt, body, telling, reuse=continues
+            )
         ) as step:
             async for text in step:
                 yield text
@@ -328,17 +366,20 @@ class ClaudeCodeProvider(BaseLLMProvider):
         session: LiveSession,
         prompt: str | list[dict[str, Any]],
         body: list[dict[str, Any]],
-        tools: list[ToolSchema] | None,
+        telling: _Telling,
         *,
         reuse: bool = True,
     ) -> AsyncIterator[str]:
         """Send ``prompt`` to a connected CLI, then park or close it."""
+        names = _names(telling)
         state = StepStream()
         started = False
         completed = False
         try:
             async with self._slot():
-                async with aclosing(session.exchange(prompt)) as stream:
+                async with aclosing(
+                    session.exchange(with_note(prompt, telling.note))
+                ) as stream:
                     try:
                         async for msg in stream:
                             started = True
@@ -356,13 +397,14 @@ class ClaudeCodeProvider(BaseLLMProvider):
                     raise _StaleSession("Claude Code exited while parked")
                 raise RuntimeError("Claude Code exited before finishing the step")
             completed = bool(state.session_id) and not state.cli_compacted_from
-            self._finish_step(state, prompt, _recorded(session.file, state))
+            self._finish_step(state, prompt, _recorded(session.file, state), telling)
+            session.known = telling.known
             # Of parallel calls the CLI answers all but the first itself, with
             # an error asking the model to repeat them, and ignores a later
             # result for those. Only a new process can be given KT's results.
             # It also refuses to resume a call to a tool it does not have.
             calls = self._last_tool_calls
-            resumable = len(calls) <= 1 and all(c.name in _names(tools) for c in calls)
+            resumable = len(calls) <= 1 and all(c.name in names for c in calls)
             if completed and reuse and resumable:
                 blocks = state.content_blocks()
                 pending = frozenset(safe_tool_id(c.id) for c in self._last_tool_calls)
@@ -378,11 +420,12 @@ class ClaudeCodeProvider(BaseLLMProvider):
     async def _step_files(
         self,
         plan: TranscriptPlan,
-        tools: list[ToolSchema] | None,
+        telling: _Telling,
         vacate: Callable[[SessionFile], Awaitable[None]],
     ) -> tuple[SessionFile, Path | None]:
         """The session file for a new process, holding ``plan``'s history, and
         the system prompt file (``None`` without a system prompt)."""
+        system, names = telling.beginning.system, _names(telling)
         entries: list[dict[str, Any]] = []
         if plan.history:
             entries = transcript_entries(
@@ -391,16 +434,16 @@ class ClaudeCodeProvider(BaseLLMProvider):
                 version=__cli_version__,
                 model=self.settings.model,
                 turns=plan.turns,
-                defer_calls=bool(tools),
-                tool_names=_names(tools),
+                defer_calls=bool(names),
+                tool_names=names,
             )
             if plan.prompt == CONTINUE_PROMPT and entries[-1]["type"] == "user":
                 entries.append(unsent_reply(entries[-1]))
         file = await self._files.take(entries, vacate)
-        if not plan.system:
+        if not system:
             return file, None
         try:
-            return file, self._workspace.write_system_prompt(plan.system)
+            return file, self._workspace.write_system_prompt(system)
         except OSError:
             file.release()
             raise
@@ -408,7 +451,7 @@ class ClaudeCodeProvider(BaseLLMProvider):
     def _options(
         self,
         plan: TranscriptPlan,
-        tools: list[ToolSchema] | None,
+        telling: _Telling,
         file: SessionFile,
         prompt_path: Path | None,
     ) -> Any:
@@ -418,7 +461,7 @@ class ClaudeCodeProvider(BaseLLMProvider):
             system_prompt_path=prompt_path,
             session_id=file.session_id,
             resume=bool(plan.history),
-            tools=tools,
+            tools=telling.beginning.offered(),
         )
 
     def _finish_step(
@@ -426,6 +469,7 @@ class ClaudeCodeProvider(BaseLLMProvider):
         state: StepStream,
         prompt: str | list[dict[str, Any]],
         recorded: list[dict[str, Any]],
+        telling: _Telling,
     ) -> None:
         """Publish the step's calls, usage and assistant fields to KT."""
         if state.cli_compacted_from:
@@ -436,28 +480,32 @@ class ClaudeCodeProvider(BaseLLMProvider):
         calls, usage, fields = state.results()
         self._last_tool_calls = calls
         self._last_usage = usage
-        turn = record_turn(prompt, recorded)
+        turn = record_turn(
+            prompt,
+            recorded,
+            known=telling.known,
+            note=telling.note,
+            begins=telling.begins,
+        )
         if turn is not None:
             fields = {**fields, TURN_KEY: turn}
         self._last_assistant_extra_fields = fields
 
     async def _oneshot_step(
-        self, messages: list[dict[str, Any]], tools: list[ToolSchema] | None
+        self, messages: list[dict[str, Any]], telling: _Telling
     ) -> AsyncIterator[str]:
         """One step on a CLI that exits after it (``keep_alive`` 0)."""
-        plan = plan_transcript(
-            messages, defer_calls=bool(tools), tool_names=_names(tools)
-        )
+        plan = _plan(messages, telling)
 
         async def vacate(file: SessionFile) -> None:
             """Another step is running on the file; it stays with that one."""
 
-        file, prompt_path = await self._step_files(plan, tools, vacate)
+        file, prompt_path = await self._step_files(plan, telling, vacate)
         state = StepStream()
         try:
-            options = self._options(plan, tools, file, prompt_path)
+            options = self._options(plan, telling, file, prompt_path)
             async with self._slot():
-                prompt = plan.prompt
+                prompt = with_note(plan.prompt, telling.note)
                 if isinstance(prompt, list):
                     prompt = _user_message(prompt, file.session_id)
                 stream = self._query(prompt=prompt, options=options)
@@ -487,7 +535,7 @@ class ClaudeCodeProvider(BaseLLMProvider):
             self._workspace.cleanup(None, prompt_path)
             file.follow(state.session_id)
             file.release()
-        self._finish_step(state, plan.prompt, recorded)
+        self._finish_step(state, plan.prompt, recorded, telling)
 
     async def _complete_chat(
         self, messages: list[dict[str, Any]], **kwargs: Any
@@ -513,9 +561,20 @@ def _recorded(file: SessionFile, state: StepStream) -> list[dict[str, Any]]:
     return file.read_new()
 
 
-def _names(tools: list[ToolSchema] | None) -> frozenset[str]:
-    """The KT names of a step's tools."""
-    return frozenset(tool.name for tool in tools or [])
+def _plan(messages: list[dict[str, Any]], telling: _Telling) -> TranscriptPlan:
+    """KT's history for a new process that goes on with ``telling``."""
+    names = _names(telling)
+    return plan_transcript(
+        messages,
+        defer_calls=bool(names),
+        tool_names=names,
+        beginning=None if telling.begins else telling.beginning.id,
+    )
+
+
+def _names(telling: _Telling) -> frozenset[str]:
+    """The KT names of the tools a step lists."""
+    return frozenset(name for name, _, _ in telling.beginning.tools)
 
 
 async def _user_message(

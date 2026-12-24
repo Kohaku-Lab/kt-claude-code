@@ -17,6 +17,7 @@ from typing import Any
 
 from kohakuterrarium.utils.logging import get_logger
 
+from kt_claude_code.beginning import Known
 from kt_claude_code.session_file import SessionFile
 from kt_claude_code.transcript import body_digest, continuation
 
@@ -62,6 +63,7 @@ class LiveSession:
         file: SessionFile,
         prompt_path: Path | None,
         owner: Any,
+        known: Known | None = None,
     ):
         self.client = client
         self.key = key
@@ -69,6 +71,8 @@ class LiveSession:
         file.session = self
         self.prompt_path = prompt_path
         self.owner = weakref.ref(owner)
+        # What the process's conversation was told, as of its last step.
+        self.known = known
         self.held: Held | None = None
         self.closing: asyncio.Task | None = None
         self.idle_since = 0.0

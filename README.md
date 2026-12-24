@@ -115,7 +115,8 @@ processes* below):
    are replayed from the
    entries the CLI saved for them (see *Prompt cache* below); other turns are
    converted (thinking dropped, tool ids made API-safe).
-2. The CLI resumes it with KT's system prompt, no built-in tools and no
+2. The CLI resumes it with the system prompt the conversation began with (see
+   *A changed system prompt* below), no built-in tools and no
    user settings. KT's tools are offered through an in-process MCP server.
 3. The model's text streams back; any tool calls are returned to KT and
    **deferred** by a `PreToolUse` hook, so the CLI never runs a tool. KT runs
@@ -146,8 +147,8 @@ After a step with parallel tool calls the process is closed instead: it holds
 the CLI's own errors for those calls and ignores later results for them. The
 next step starts a fresh process, which still reads the prompt cache.
 
-Anything else (an edited or regenerated turn, compaction, another model,
-system prompt or tool list) also starts a fresh process as described above,
+Anything else (an edited or regenerated turn, compaction, another model, a tool
+the list does not have) also starts a fresh process as described above,
 and the parked one is closed. A parked process that has died is replaced
 transparently. `close()` (which KT calls when an agent stops) closes them;
 they also exit on their own when Python exits.
@@ -175,8 +176,7 @@ The whole conversation is written only when no file has its beginning:
   it;
 - the file was removed or changed by someone else;
 - the process before is still running on the file: an interrupted one that
-  takes more than a second to exit, or one parked with another system prompt
-  or tool list.
+  takes more than a second to exit, or one parked with a shorter tool list.
 
 Files are removed when KT closes the provider. A provider keeps at most three
 files besides those a process is using. After a crash, the package removes its
@@ -205,6 +205,30 @@ step after the first reads almost all of its prompt from the cache.
 
 These stored entries include what the CLI added, such as the working
 directory and the account context it shows the model.
+
+### A changed system prompt
+
+The system prompt and the tools stand at the start of every request, so a change
+there would make the whole conversation uncached. The CLI also saves the prompt
+in its session and prefers that one to the current. So a conversation keeps the
+prompt and the tool list it began with, and the package tells the model what
+changed in front of the next message, or behind the tool results of the step:
+the sections (`## ` headings) that are new or say something else, the names of
+those that ended, and the tools that are gone or back. Each change is told once.
+What the model was told is stored with the turn, so it holds after a restart, an
+edit or a fork.
+
+The current prompt and tools become the new beginning when the cache is lost
+anyway:
+
+- the turn the conversation began with is no longer in the history (compaction,
+  an edit of the first message);
+- another model;
+- a tool the list does not have, or one whose description or parameters changed;
+- the conversation was saved by a version before 0.4.6.
+
+The CLI's own notes (working folder, model, date) need none of this: it adds a
+new one at the end when they change.
 
 KT's own (non-blocking) compaction is the only one that runs: it fires at
 `max_context × threshold`. The CLI's own auto-compact is turned off
