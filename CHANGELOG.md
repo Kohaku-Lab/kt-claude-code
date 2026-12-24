@@ -12,6 +12,11 @@
   answer counted as the whole one.
 - A system prompt that replaces the former one entirely begins the conversation
   with Claude Code anew, so that nothing of the old one stays beside it.
+- The creature no longer takes the package's own folder for its working folder.
+  Claude Code names that folder in a note it adds to every conversation, and the
+  Agent SDK has no option for it. So the system prompt now ends with a short
+  text of this package that says whose folder it is.
+  A conversation saved by an earlier version is read from the start once.
 - What Claude Code writes to stderr goes to KohakuTerrarium's log and no longer
   over the terminal.
 

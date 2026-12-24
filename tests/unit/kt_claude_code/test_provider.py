@@ -68,7 +68,7 @@ class TestOneStep:
         assert text == "Hi!"
         [call] = fake.calls
         assert call["prompt"] == "hello"
-        assert call["system_text"] == "You are Kohaku."
+        assert call["system_text"].startswith("You are Kohaku.\n\n")
         assert call["options"].resume is None
         assert call["options"].mcp_servers == {}
         assert provider.last_tool_calls == []

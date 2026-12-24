@@ -102,7 +102,7 @@ class TestReuse:
 
         [client] = clients.clients
         assert client.options.resume is None
-        assert client.startup["system_text"] == "You are Kohaku."
+        assert client.startup["system_text"].startswith("You are Kohaku.\n\n")
         prompts = [q["prompt"] for q in clients.queries]
         assert prompts[0] == "weather?"
         [sent] = prompts[1]

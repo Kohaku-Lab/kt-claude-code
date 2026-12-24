@@ -13,6 +13,7 @@ from kohakuterrarium import Agent
 from kohakuterrarium.core.config.types import AgentConfig
 from kohakuterrarium.llm.base import ToolSchema
 
+from kt_claude_code.options import FOLDER_NOTE
 from kt_claude_code.provider import ClaudeCodeProvider
 
 from tests.cli_stand_in import CliStandIn
@@ -44,7 +45,10 @@ class Talk:
         )
 
     async def say(self, text, system, tools=(LOOK, DRAW)):
-        """One step; returns the system prompt and the messages it sent."""
+        """One step; returns the system prompt and the messages it sent.
+
+        Every prompt ends with the word on Claude Code's own folder.
+        """
         self.history.append({"role": "user", "content": text})
         messages = [{"role": "system", "content": system}, *self.history]
         chunks = [c async for c in self.provider.chat(messages, tools=list(tools))]
@@ -52,7 +56,9 @@ class Talk:
             json.dumps(self.provider.last_assistant_extra_fields, sort_keys=True)
         )
         self.history.append({"role": "assistant", "content": "".join(chunks), **fields})
-        return self.cli.system, [text for _, text in self.cli.request]
+        system, note = self.cli.system.rsplit("\n\n", 1)
+        assert note == FOLDER_NOTE
+        return system, [text for _, text in self.cli.request]
 
 
 def _notes(sent):
@@ -195,7 +201,7 @@ async def test_what_a_plugin_adds_to_one_request_reaches_the_model(
                 for call in calls
             ]
         history.append(answer | provider.last_assistant_extra_fields)
-        assert cli.system == STAYS
+        assert cli.system == f"{STAYS}\n\n{FOLDER_NOTE}"
         return "\n".join(part for said in cli.request[-3:] for part in said[1:])
 
     assert "clock 1" in await step("clock 1", {"role": "user", "content": "one"})

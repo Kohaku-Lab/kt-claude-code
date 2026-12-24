@@ -34,6 +34,13 @@ RETRIES = "CLAUDE_CODE_MAX_RETRIES"
 CLI_RETRIES = "2"
 KT_WAITS = importlib.util.find_spec("kohakuterrarium.llm.recovery.outage") is not None
 
+# The CLI puts a note "# Environment" into every conversation, with its own folder.
+FOLDER_NOTE = (
+    'The "Primary working directory" of the "# Environment" note belongs to the '
+    "program that carries this conversation. It is not your working folder: your "
+    "tools start in the one KohakuTerrarium gave them."
+)
+
 
 def cli_env() -> dict[str, str]:
     """What the CLI's environment gets on top of KT's own.

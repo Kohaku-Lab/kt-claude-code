@@ -98,7 +98,10 @@ async def test_a_saved_conversation_resumes_with_the_same_request(
     await engine.shutdown()
     before, now = first.sent, then.sent[: len(first.sent)]
     assert before == now
-    assert [said[1] for said in then.request if said[0] == "picture"] == shots
+    # Either of the two parallel calls may have taken its picture first.
+    swapped = [*shots[:2], shots[3], shots[2], *shots[4:]]
+    pictures = [said[1] for said in then.request if said[0] == "picture"]
+    assert pictures in (shots, swapped)
     if version == "now":
         # The prompt cache applies only to the same bytes, order of keys included.
         assert json.dumps(before) == json.dumps(now)

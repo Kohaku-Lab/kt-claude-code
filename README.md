@@ -241,6 +241,17 @@ conversation, loses the prompt cache, and happens again on every later step
 because KT still sends its full history. If a CLI compacts anyway, the package
 logs a warning and reports the pre-compaction prompt size.
 
+### The working folder
+
+The CLI adds a note "# Environment" to every conversation. The "Primary working
+directory" in it is the folder the package runs the CLI in, not the one the
+creature works in, and the Agent SDK has no option that changes or removes the
+note. So the package ends every system prompt it sends with this text:
+
+> The "Primary working directory" of the "# Environment" note belongs to the
+> program that carries this conversation. It is not your working folder: your
+> tools start in the one KohakuTerrarium gave them.
+
 ## Limits
 
 - About 1 s of CLI start-up for a step that needs a fresh process, and ~1k

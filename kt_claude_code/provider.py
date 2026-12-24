@@ -42,7 +42,7 @@ from kt_claude_code.live import (
     LiveSession,
     SessionPool,
 )
-from kt_claude_code.options import StepSettings, build_options
+from kt_claude_code.options import FOLDER_NOTE, StepSettings, build_options
 from kt_claude_code.session_file import SessionFile, SessionFiles
 from kt_claude_code.stream import StepStream
 from kt_claude_code.transcript import (
@@ -443,7 +443,8 @@ class ClaudeCodeProvider(BaseLLMProvider):
         if not system:
             return file, None
         try:
-            return file, self._workspace.write_system_prompt(system)
+            text = f"{system}\n\n{FOLDER_NOTE}"
+            return file, self._workspace.write_system_prompt(text)
         except OSError:
             file.release()
             raise
