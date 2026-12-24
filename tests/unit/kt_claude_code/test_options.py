@@ -2,8 +2,11 @@
 
 from pathlib import Path
 
+import pytest
+
 from kohakuterrarium.llm.base import ToolSchema
 
+from kt_claude_code import options as options_mod
 from kt_claude_code.options import (
     DEFAULT_THINKING,
     QUIET_ENV,
@@ -30,7 +33,7 @@ def test_no_builtin_tools_no_settings_and_quiet_env():
     assert opts.tools == []
     assert opts.setting_sources == []
     assert opts.strict_mcp_config is True
-    assert opts.env == QUIET_ENV
+    assert QUIET_ENV.items() <= opts.env.items()
     assert "CLAUDE_CONFIG_DIR" not in opts.env
     # No update check, telemetry or title request on each start.
     assert opts.env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == "1"
@@ -44,6 +47,18 @@ def test_no_builtin_tools_no_settings_and_quiet_env():
     assert (opts.resume, opts.session_id) == (None, "sid")
     assert opts.mcp_servers == {} and opts.hooks is None
     assert opts.system_prompt == ""
+
+
+@pytest.mark.parametrize(
+    "kt_waits, own, given",
+    [(True, None, "2"), (True, "7", None), (False, None, None)],
+)
+def test_the_cli_gives_up_early_only_where_kt_waits(monkeypatch, kt_waits, own, given):
+    monkeypatch.setattr(options_mod, "KT_WAITS", kt_waits)
+    monkeypatch.delenv("CLAUDE_CODE_MAX_RETRIES", raising=False)
+    if own:
+        monkeypatch.setenv("CLAUDE_CODE_MAX_RETRIES", own)
+    assert _build().env.get("CLAUDE_CODE_MAX_RETRIES") == given
 
 
 def test_system_prompt_file_resume_effort_and_cli_path():

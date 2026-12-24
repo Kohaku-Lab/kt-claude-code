@@ -26,6 +26,7 @@ from kohakuterrarium.llm.anthropic.format import (
 )
 from kohakuterrarium.llm.base import NativeToolCall
 from kohakuterrarium.llm.openai.sanitize import strip_surrogates
+from kohakuterrarium.llm.stream.replay import ReplayFilter
 from kohakuterrarium.llm.stream.segments import inject_anthropic_segments
 
 from kt_claude_code.errors import error_from_result
@@ -42,6 +43,7 @@ class StepStream:
         self.done = False
         self._message_open = False
         self._message_closed = False
+        self._replay = ReplayFilter()
         self._error_kind: str | None = None
         self._error_text = ""
         self._rate_limit_note = ""
@@ -81,9 +83,13 @@ class StepStream:
     def _event(self, event: dict[str, Any]) -> str:
         etype = event.get("type")
         if etype == "message_start":
-            if self._message_closed:
+            if self._message_closed and self.stop_reason:
                 self.done = True
                 return ""
+            if self._message_closed:
+                # The connection broke in the answer; the CLI asks for it again.
+                self.blocks, self._message_closed = {}, False
+                self._replay.begin_attempt()
             self._message_open = True
             self.usage = merge_usage(
                 self.usage, (event.get("message") or {}).get("usage")
@@ -97,7 +103,7 @@ class StepStream:
             idx = int(event.get("index", len(self.blocks)))
             delta = SimpleNamespace(**(event.get("delta") or {}))
             piece = apply_delta(self.blocks.setdefault(idx, {}), delta)
-            return strip_surrogates(piece) if piece else ""
+            return self._replay.feed(strip_surrogates(piece)) if piece else ""
         elif etype == "message_delta":
             delta = event.get("delta") or {}
             self.stop_reason = delta.get("stop_reason") or self.stop_reason

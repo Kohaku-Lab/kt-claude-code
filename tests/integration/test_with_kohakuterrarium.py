@@ -22,11 +22,13 @@ from kohakuterrarium.studio.identity.api_keys import list_keys_payload
 
 from kt_claude_code import catalog
 from kt_claude_code import provider as provider_mod
+from kt_claude_code.options import KT_WAITS
 
 from tests.conftest import (
     HANDSHAKE_MODELS,
     HandshakeClients,
     ScriptedClients,
+    error_reply,
     message,
     result,
     text_events,
@@ -34,6 +36,38 @@ from tests.conftest import (
 )
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.mark.skipif(not KT_WAITS, reason="this KT does not wait for a service")
+async def test_without_a_network_kt_waits_and_the_turn_goes_on(tmp_path, workspace):
+    fake = ScriptedClients(
+        error_reply("server_error", "API Error: Connection refused (ECONNREFUSED)"),
+        message(text_events("Back again.")) + [result()],
+    )
+    provider = provider_mod.ClaudeCodeProvider(
+        "haiku",
+        workspace=workspace,
+        client_factory=fake,
+        retry_policy={"max_retries": 0},
+    )
+    config = AgentConfig(
+        name="cc",
+        system_prompt="Answer briefly.",
+        tool_format="native",
+        agent_path=tmp_path,
+        input=InputConfig(type="none"),
+        output=OutputConfig(type="none"),
+        tools=[],
+        outage={"first_wait": 0.01},
+    )
+    agent = await Agent.build(config, llm=provider, io="none")
+    await agent.start()
+    try:
+        turn = await agent.run("Are you there?")
+        assert turn.text.strip() == "Back again."
+        assert len(fake.clients) == 2
+    finally:
+        await agent.stop()
 
 
 async def test_install_select_chat_with_tools_switch_and_uninstall(

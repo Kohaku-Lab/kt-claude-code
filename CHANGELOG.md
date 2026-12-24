@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.7
+
+- Without a network, or while the service does not answer, KohakuTerrarium 3.0
+  shows that it waits, with "try now" and "stop trying". Claude Code itself asks
+  again twice instead of ten times without a word. `CLAUDE_CODE_MAX_RETRIES` in
+  your environment still decides, and nothing changes with KohakuTerrarium 2.2.
+- Leaving or stopping during an answer ends the Claude Code process at once.
+  Before, it took five seconds.
+- An answer whose connection broke in the middle is finished. Before, the half
+  answer counted as the whole one.
+- What Claude Code writes to stderr goes to KohakuTerrarium's log and no longer
+  over the terminal.
+
 ## 0.4.6
 
 - The model follows a system prompt that changes during a conversation. Before,

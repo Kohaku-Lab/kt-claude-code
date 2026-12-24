@@ -359,7 +359,8 @@ class TestClosing:
         assert await anext(stream) == "a"
         await stream.aclose()
         await _settle(provider)
-        assert clients.clients[0].disconnected
+        # A process that is still answering does not end with its input.
+        assert clients.clients[0].interrupted and clients.clients[0].disconnected
         assert provider._pool().idle == 0
         await provider.close()
         assert _leftovers(workspace) == []

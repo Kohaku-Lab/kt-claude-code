@@ -13,9 +13,16 @@ class ClaudeCodeError(RuntimeError):
     """A failed model step, carrying the recovery class KT should apply."""
 
     def __init__(
-        self, message: str, error_class: ErrorClass, status_code: int | None = None
+        self,
+        message: str,
+        error_class: ErrorClass,
+        status_code: int | None = None,
+        *,
+        transport: bool = False,
     ):
         super().__init__(message)
+        # KT waits for the service after a connection that failed.
+        self.transport = transport
         self.error_class = error_class
         self.status_code = status_code
 
@@ -40,7 +47,12 @@ def error_from_result(
         case "rate_limit":
             return ClaudeCodeError(message, ErrorClass.RATE_LIMIT, status_code)
         case "server_error":
-            return ClaudeCodeError(message, ErrorClass.SERVER, status_code)
+            return ClaudeCodeError(
+                message,
+                ErrorClass.SERVER,
+                status_code,
+                transport=status_code is None,
+            )
     if terminal_reason == "blocking_limit":
         return ClaudeCodeError(message, ErrorClass.OVERFLOW, status_code)
     # An error result is a response, never a transport failure: status 0 makes

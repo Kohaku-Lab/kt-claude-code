@@ -253,6 +253,7 @@ class ScriptedClient:
         self.sid = options.resume or f"cli-sid-{index}"
         self.connected = False
         self.disconnected = False
+        self.interrupted = False
         self.startup: dict[str, Any] = {}
         self._queue: asyncio.Queue = asyncio.Queue()
 
@@ -301,6 +302,10 @@ class ScriptedClient:
             if isinstance(item, BaseException):
                 raise item
             yield item
+
+    async def interrupt(self) -> None:
+        assert not self.disconnected
+        self.interrupted = True
 
     async def disconnect(self) -> None:
         self.disconnected = True

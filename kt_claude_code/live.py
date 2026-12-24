@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from claude_agent_sdk import ResultMessage
+
 from kohakuterrarium.utils.logging import get_logger
 
 from kt_claude_code.beginning import Known
@@ -25,6 +27,8 @@ logger = get_logger(__name__)
 
 DEFAULT_KEEP_ALIVE = 300.0
 DEFAULT_MAX_IDLE = 2
+# How long a process may take to confirm that it stops answering.
+INTERRUPT_SECONDS = 1.0
 
 
 @dataclass(frozen=True)
@@ -75,12 +79,14 @@ class LiveSession:
         self.known = known
         self.held: Held | None = None
         self.closing: asyncio.Task | None = None
+        self.answering = False
         self.idle_since = 0.0
         self._inbox: AsyncIterator[Any] | None = None
         self._timer: asyncio.TimerHandle | None = None
 
     async def exchange(self, prompt: str | list[dict[str, Any]]) -> AsyncIterator[Any]:
         """Send ``prompt`` as one user message and yield what the CLI answers."""
+        self.answering = True
         if isinstance(prompt, str):
             await self.client.query(prompt)
         else:
@@ -91,8 +97,24 @@ class LiveSession:
             try:
                 msg = await anext(self._inbox)
             except StopAsyncIteration:
+                self.answering = False
                 return
+            if isinstance(msg, ResultMessage):
+                self.answering = False
             yield msg
+
+    async def close(self) -> None:
+        """End the process; one that is still answering is told to stop first.
+
+        Without that the CLI goes on after its input closed, until the SDK
+        stops it five seconds later.
+        """
+        if self.answering:
+            try:
+                await asyncio.wait_for(self.client.interrupt(), INTERRUPT_SECONDS)
+            except Exception as exc:
+                logger.debug("Claude Code did not confirm a stop", error=str(exc))
+        await self.client.disconnect()
 
     def finish(self) -> None:
         """Let go of the files once the process has exited."""
@@ -206,7 +228,7 @@ class SessionPool:
 
     async def _close(self, session: LiveSession) -> None:
         try:
-            await session.client.disconnect()
+            await session.close()
         except Exception as exc:
             logger.debug("Claude Code failed while exiting", error=str(exc))
         session.finish()

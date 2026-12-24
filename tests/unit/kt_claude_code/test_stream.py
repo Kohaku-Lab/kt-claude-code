@@ -66,6 +66,14 @@ class TestText:
         assert stream.done
         assert text == "first"
 
+    def test_an_answer_that_broke_off_is_replaced_by_the_one_asked_again(self):
+        cut = message(text_events("The library is"))
+        del cut[-2]  # No stop reason: the connection was lost.
+        again = message(text_events("The library is open."))
+        step, text = _feed(cut + again + [result()])
+        assert text == "The library is open."
+        assert [b["text"] for b in step.content_blocks()] == ["The library is open."]
+
     def test_redeferral_before_the_model_call_is_skipped(self):
         call = DeferredToolUse(id="toolu_1", name="mcp__kt__w", input={})
         stream, text = _feed(

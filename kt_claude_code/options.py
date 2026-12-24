@@ -1,5 +1,6 @@
 """Build the ``ClaudeAgentOptions`` for one stateless model step."""
 
+import importlib.util
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -8,8 +9,11 @@ from typing import Any
 from claude_agent_sdk import ClaudeAgentOptions
 
 from kohakuterrarium.llm.base import ToolSchema
+from kohakuterrarium.utils.logging import get_logger
 
 from kt_claude_code.tool_bridge import SERVER_NAME, build_mcp_server, defer_hooks
+
+logger = get_logger(__name__)
 
 EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 DEFAULT_THINKING: dict[str, Any] = {"type": "adaptive", "display": "summarized"}
@@ -25,6 +29,26 @@ QUIET_ENV = {
     "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
     "CLAUDE_CODE_DISABLE_TERMINAL_TITLE": "1",
 }
+# How often the CLI asks a silent service again; two also cover a renewed sign-in.
+RETRIES = "CLAUDE_CODE_MAX_RETRIES"
+CLI_RETRIES = "2"
+KT_WAITS = importlib.util.find_spec("kohakuterrarium.llm.recovery.outage") is not None
+
+
+def cli_env() -> dict[str, str]:
+    """What the CLI's environment gets on top of KT's own.
+
+    A KT that waits for a silent service itself shows the wait to the user, so
+    the CLI gives up early. A number the user set stays.
+    """
+    env = dict(QUIET_ENV)
+    if KT_WAITS and RETRIES not in os.environ:
+        env[RETRIES] = CLI_RETRIES
+    return env
+
+
+def _log_stderr(line: str) -> None:
+    logger.info("Claude Code wrote to stderr", line=line)
 
 
 @dataclass(frozen=True)
@@ -52,7 +76,8 @@ def build_options(
         "setting_sources": [],
         "strict_mcp_config": True,
         "cwd": cwd,
-        "env": dict(QUIET_ENV),
+        "env": cli_env(),
+        "stderr": _log_stderr,
         "include_partial_messages": True,
         "model": settings.model,
         "thinking": settings.thinking or DEFAULT_THINKING,
