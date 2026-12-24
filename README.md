@@ -219,13 +219,15 @@ What the model was told is stored with the turn, so it holds after a restart, an
 edit or a fork.
 
 The current prompt and tools become the new beginning when the cache is lost
-anyway:
+anyway, or when the old text has to go:
 
 - the turn the conversation began with is no longer in the history (compaction,
   an edit of the first message);
 - another model;
 - a tool the list does not have, or one whose description or parameters changed;
-- the conversation was saved by a version before 0.4.6.
+- the conversation was saved by a version before 0.4.6;
+- a system prompt that replaces the former one: no line is left of the part
+  before its first heading, as after `update_system_prompt(..., replace=True)`.
 
 The CLI's own notes (working folder, model, date) need none of this: it adds a
 new one at the end when they change.

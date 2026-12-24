@@ -4,7 +4,7 @@ The prompt cache holds the system prompt and the tool list of the first step.
 Later steps go on with both, and a change is told in front of the next message.
 Each recorded turn says what the model knows after it, so this survives a
 restart of KohakuTerrarium. A new beginning comes with a change of model, a tool
-the list does not have, and when the turn that began is no longer in the
+the list does not have, a system prompt that replaces the former one, and when the turn that began is no longer in the
 history (compaction, an edit of the first message).
 """
 
@@ -86,6 +86,8 @@ class Known:
         listed = {_same(n, d, json.loads(p)): n for n, d, p in began.tools}
         if model != began.model or bool(now) != bool(listed) or not now <= set(listed):
             return None
+        if _replaced(began.system, system):
+            return None
         texts = _sections(system)
         sections = {name: _digest(text) for name, text in texts.items()}
         new = {n: t for n, t in texts.items() if self.sections.get(n) != sections[n]}
@@ -150,6 +152,17 @@ def _sections(system: str) -> dict[str, str]:
             lines = parts.setdefault(name, [])
         lines.append(line)
     return {name: "\n".join(part).strip() for name, part in parts.items()}
+
+
+def _replaced(before: str, now: str) -> bool:
+    """Whether no line is left of how ``before`` opened: its first part, which
+    says who the model is, or all of it when it begins with a heading."""
+    opening = _lines(_sections(before)[""]) or _lines(before)
+    return bool(opening) and opening.isdisjoint(_lines(now))
+
+
+def _lines(text: str) -> set[str]:
+    return {line.strip() for line in text.splitlines() if line.strip()}
 
 
 def _note(

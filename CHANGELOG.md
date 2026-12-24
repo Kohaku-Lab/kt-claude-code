@@ -10,6 +10,8 @@
   Before, it took five seconds.
 - An answer whose connection broke in the middle is finished. Before, the half
   answer counted as the whole one.
+- A system prompt that replaces the former one entirely begins the conversation
+  with Claude Code anew, so that nothing of the old one stays beside it.
 - What Claude Code writes to stderr goes to KohakuTerrarium's log and no longer
   over the terminal.
 

@@ -102,7 +102,7 @@ async def test_a_change_is_told_once_and_the_beginning_stays(
 
 
 @pytest.mark.parametrize("keep_alive", [300, 0])
-@pytest.mark.parametrize("why", ["compacted", "new tool", "model"])
+@pytest.mark.parametrize("why", ["compacted", "new tool", "model", "replaced"])
 async def test_a_new_beginning_has_the_current_prompt_and_nothing_old(
     workspace, keep_alive, why
 ):
@@ -117,6 +117,9 @@ async def test_a_new_beginning_has_the_current_prompt_and_nothing_old(
         expected = ["Summary.", *expected[2:]]
     elif why == "new tool":
         tools = [LOOK, DRAW]
+    elif why == "replaced":
+        # KT may put a section back that the former prompt had too.
+        now = "You are Fern." + CODE + "8842"
     else:
         await talk.provider.close()
         talk.model = "opus"
