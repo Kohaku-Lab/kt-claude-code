@@ -160,3 +160,47 @@ async def test_a_creature_hears_a_change_once_whichever_kt_tells_it(workspace):
     finally:
         await agent.stop()
         await provider.close()
+
+
+@pytest.mark.parametrize("keep_alive", [300, 0])
+async def test_what_a_plugin_adds_to_one_request_reaches_the_model(
+    workspace, keep_alive
+):
+    cli = CliStandIn("answer 0", ["c1"], "answer 2", "answer 3")
+    provider = ClaudeCodeProvider(
+        "sonnet",
+        workspace=workspace,
+        client_factory=cli.client,
+        query_fn=cli.query,
+        keep_alive=keep_alive,
+    )
+    history = [{"role": "system", "content": STAYS}]
+
+    async def step(added, *new):
+        """KT saves ``new`` and the answer, but not what a plugin ``added``."""
+        history.extend(new)
+        request = [*history, {"role": "user", "content": added}]
+        text = "".join([c async for c in provider.chat(request, tools=[LOOK])])
+        answer = {"role": "assistant", "content": text}
+        if calls := provider.last_tool_calls:
+            answer["tool_calls"] = [
+                {
+                    "id": call.id,
+                    "type": "function",
+                    "function": {"name": call.name, "arguments": call.arguments},
+                }
+                for call in calls
+            ]
+        history.append(answer | provider.last_assistant_extra_fields)
+        assert cli.system == STAYS
+        return "\n".join(part for said in cli.request[-3:] for part in said[1:])
+
+    assert "clock 1" in await step("clock 1", {"role": "user", "content": "one"})
+    sent = await step("clock 2", {"role": "user", "content": "two"})
+    assert "two" in sent and "clock 2" in sent
+    result = {"role": "tool", "tool_call_id": "c1", "content": "a meadow"}
+    sent = await step("clock 3", result)
+    assert "a meadow" in sent and "clock 3" in sent
+    sent = await step("clock 4", {"role": "user", "content": "four"})
+    assert "four" in sent and "clock 4" in sent
+    await provider.close()
