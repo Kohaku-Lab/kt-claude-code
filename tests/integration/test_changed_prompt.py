@@ -13,6 +13,7 @@ from kohakuterrarium import Agent
 from kohakuterrarium.core.config.types import AgentConfig
 from kohakuterrarium.llm.base import ToolSchema
 
+from kt_claude_code import beginning
 from kt_claude_code.options import FOLDER_NOTE
 from kt_claude_code.provider import ClaudeCodeProvider
 
@@ -61,10 +62,17 @@ class Talk:
         return system, [text for _, text in self.cli.request]
 
 
+@pytest.fixture
+def older_kt(monkeypatch):
+    """A KohakuTerrarium that changes its system message whenever something changes."""
+    monkeypatch.setattr(beginning, "KT_KEEPS_PROMPT", False)
+
+
 def _notes(sent):
     return [text for text in sent if text.startswith("<system-reminder>")]
 
 
+@pytest.mark.usefixtures("older_kt")
 @pytest.mark.parametrize("restarts", [False, True])
 @pytest.mark.parametrize("keep_alive", [300, 0])
 async def test_a_change_is_told_once_and_the_beginning_stays(
@@ -107,6 +115,7 @@ async def test_a_change_is_told_once_and_the_beginning_stays(
     await talk.provider.close()
 
 
+@pytest.mark.usefixtures("older_kt")
 @pytest.mark.parametrize("keep_alive", [300, 0])
 @pytest.mark.parametrize("why", ["compacted", "new tool", "model", "replaced"])
 async def test_a_new_beginning_has_the_current_prompt_and_nothing_old(
@@ -139,6 +148,7 @@ async def test_a_new_beginning_has_the_current_prompt_and_nothing_old(
     await talk.provider.close()
 
 
+@pytest.mark.usefixtures("older_kt")
 async def test_what_kt_has_told_itself_is_not_told_again(workspace):
     talk = Talk(workspace, 300)
     await talk.say("one", STAYS)
@@ -146,6 +156,22 @@ async def test_what_kt_has_told_itself_is_not_told_again(workspace):
     _, sent = await talk.say(told, STAYS)
     _, sent = await talk.say("three", STAYS + TEAM)
     assert sent == ["one", "answer 0", told, "answer 1", "three"]
+    await talk.provider.close()
+
+
+@pytest.mark.parametrize("keep_alive", [300, 0])
+async def test_a_prompt_that_kt_builds_anew_takes_the_place_of_the_former(
+    workspace, keep_alive, monkeypatch
+):
+    # Told in a user message, the model goes by the former prompt where they differ.
+    monkeypatch.setattr(beginning, "KT_KEEPS_PROMPT", True)
+    talk = Talk(workspace, keep_alive)
+    await talk.say("one", STAYS + CODE + "7315")
+    now = STAYS + CODE + "8842"
+    expected = ["one", "answer 0", "two"]
+    assert await talk.say("two", now) == (now, expected)
+    expected += ["answer 1", "three"]
+    assert await talk.say("three", now) == (now, expected)
     await talk.provider.close()
 
 

@@ -4,11 +4,13 @@ The prompt cache holds the system prompt and the tool list of the first step.
 Later steps go on with both, and a change is told in front of the next message.
 Each recorded turn says what the model knows after it, so this survives a
 restart of KohakuTerrarium. A new beginning comes with a change of model, a tool
-the list does not have, a system prompt that replaces the former one, and when the turn that began is no longer in the
-history (compaction, an edit of the first message).
+the list does not have, a system prompt that replaces the former one (every other one,
+where KohakuTerrarium keeps a sent prompt itself), and when the turn that began is no
+longer in the history (compaction, an edit of the first message).
 """
 
 import hashlib
+import importlib.util
 import json
 import uuid
 from dataclasses import dataclass, field, replace
@@ -16,6 +18,13 @@ from typing import Any
 
 from kohakuterrarium.llm.base import ToolSchema
 
+# Whether KohakuTerrarium itself keeps a sent system prompt and tells changes in the
+# conversation. Another prompt is then meant to be one, and stands in its place: told
+# in a user message, the model would trust the former prompt more.
+KT_KEEPS_PROMPT = (
+    importlib.util.find_spec("kohakuterrarium.core.conversation.sent_prompt")
+    is not None
+)
 TOLD = "Your instructions have changed since this conversation began."
 OPENING = "The beginning of your instructions, before the first section, is now:"
 SECTIONS = "Each section below replaces the one of the same name:"
@@ -85,6 +94,8 @@ class Known:
         now = {_same(t.name, t.description, t.parameters) for t in tools or []}
         listed = {_same(n, d, json.loads(p)): n for n, d, p in began.tools}
         if model != began.model or bool(now) != bool(listed) or not now <= set(listed):
+            return None
+        if system != began.system and KT_KEEPS_PROMPT:
             return None
         if _replaced(began.system, system):
             return None
