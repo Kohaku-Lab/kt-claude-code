@@ -145,6 +145,7 @@ async def test_install_select_chat_with_tools_switch_and_uninstall(
     assert "claude-code" not in (load_yaml_store().get("backends") or {})
 
     monkeypatch.setattr(provider_mod, "login_status", lambda: "signed in via test")
+    monkeypatch.setenv("LC_ALL", "en_US.UTF-8")
     assert doctor_cli(llm="claude-code/claude-code-haiku") == 0
     assert "backend status (claude-code)" in capsys.readouterr().out
 
