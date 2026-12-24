@@ -21,7 +21,10 @@ CALL_INPUT = {"screen": "main", "area": {"width": 300, "height": 200}}
 
 
 class CliStandIn:
-    """Every process answers the next of ``replies``: text, or a list of call ids."""
+    """Every process answers the next of ``replies``: text, or a list of call ids.
+
+    A call is one to ``look`` unless its id names another tool, as in ``c1-draw``.
+    """
 
     def __init__(self, *replies: str | list[str]):
         self.replies = list(replies)
@@ -138,20 +141,22 @@ class _Process:
 
     def _call(self, ids: list[str]) -> None:
         events = []
-        for index, i in enumerate(ids):
+        calls = [(i, i.partition("-")[2] or "look") for i in ids]
+        for index, (i, tool) in enumerate(calls):
             self._answer(
                 [
                     {
                         "type": "tool_use",
                         "id": i,
-                        "name": "mcp__kt__look",
+                        "name": f"mcp__kt__{tool}",
                         "input": CALL_INPUT,
                     }
                 ]
             )
-            events += tool_events(i, "look", CALL_INPUT, index)
+            events += tool_events(i, tool, CALL_INPUT, index)
         marker = {"type": "hook_deferred_tool", "toolUseID": ids[0]}
-        self._save("attachment", attachment={**marker, "toolName": "mcp__kt__look"})
+        name = f"mcp__kt__{calls[0][1]}"
+        self._save("attachment", attachment={**marker, "toolName": name})
         for i in ids[1:]:
             block = {"type": "tool_result", "tool_use_id": i, "content": "Again!"}
             self._save("user", message={"role": "user", "content": [block]})
