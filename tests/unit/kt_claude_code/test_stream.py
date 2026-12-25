@@ -16,6 +16,7 @@ from kohakuterrarium.llm.recovery.errors import ErrorClass
 from kohakuterrarium.llm.stream.tool_progress import observe_tool_call_progress
 
 from kt_claude_code.errors import ClaudeCodeError
+from kt_claude_code.signs import Tries
 from kt_claude_code.stream import StepStream
 
 from tests.conftest import (
@@ -226,6 +227,30 @@ async def test_kt_hears_which_call_is_being_written():
             await stream.report()
     assert heard[0] == ("write", 0)
     assert heard[-1][0] == "write" and heard[-1][1] > 5000
+
+
+async def test_kt_hears_each_time_the_service_is_asked_again():
+    signs = pytest.importorskip("kohakuterrarium.llm.stream.signs")
+    if not hasattr(signs, "Again"):
+        pytest.skip("this KohakuTerrarium does not ask")
+
+    def retry(attempt):
+        data = {"attempt": attempt, "max_retries": 2, "error_status": 529}
+        return SystemMessage(subtype="api_retry", data=data)
+
+    heard: list = []
+    tries = Tries(steps=1)
+    with signs.observe_signs(heard.append):
+        first = StepStream(tries)
+        first.feed(retry(1))
+        first.feed(retry(2))
+        tries.step()
+        second = StepStream(tries)
+        second.feed(retry(1))
+        second.feed(message(text_events("Hello"))[0])
+    told = [(sign.attempt, sign.of) for sign in heard[:-1]]
+    assert told == [(1, 5), (2, 5), (3, 5), (4, 5)]
+    assert heard[-1] is signs.Sign.WORKS
 
 
 async def test_kt_hears_that_claude_thinks_before_the_first_word():

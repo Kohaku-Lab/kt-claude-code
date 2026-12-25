@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.13
+
+- When the service of Claude does not answer and Claude Code asks it again, the chat of
+  KohakuTerrarium 3.0 says so at once, with the number of the try. Before, only the log
+  knew it.
+
 ## 0.4.12
 
 - While nothing has been answered yet, KohakuTerrarium 3.0 says that Claude is thinking or

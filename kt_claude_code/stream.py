@@ -32,7 +32,7 @@ from kohakuterrarium.llm.stream.segments import inject_anthropic_segments
 from kohakuterrarium.llm.stream.tool_progress import ToolCallProgress
 
 from kt_claude_code.errors import error_from_result
-from kt_claude_code.signs import thinks, works
+from kt_claude_code.signs import Tries, thinks, works
 from kt_claude_code.transcript import kt_tool_name
 
 # KohakuTerrarium 2.x takes the size of a call only.
@@ -45,7 +45,8 @@ _CACHES = (("ephemeral_5m_input_tokens", 300.0), ("ephemeral_1h_input_tokens", 3
 class StepStream:
     """Feed SDK messages in; read text out, then the step's results."""
 
-    def __init__(self) -> None:
+    def __init__(self, tries: Tries | None = None) -> None:
+        self._tries = tries or Tries()
         self.blocks: dict[int, dict[str, Any]] = {}
         self.usage: dict[str, int] = {}
         # How long the cache lasts that this step wrote to; None when it told none.
@@ -95,10 +96,19 @@ class StepStream:
             meta = msg.data.get("compact_metadata") or {}
             self.cli_compacted_from = int(meta.get("pre_tokens") or 0)
             return ""
+        if isinstance(msg, SystemMessage) and msg.subtype == "api_retry":
+            self._asked_again(msg.data)
+            return ""
         if isinstance(msg, ResultMessage):
             if not self._redeferred(msg):
                 self._result(msg)
         return ""
+
+    def _asked_again(self, data: dict[str, Any]) -> None:
+        """The CLI got no answer and sends its request again after a pause."""
+        attempt, most = data.get("attempt"), data.get("max_retries")
+        if isinstance(attempt, int) and isinstance(most, int):
+            self._tries.cli(attempt, max(attempt, most))
 
     async def report(self) -> None:
         """Tell KT which tool call is being written and what it says so far.

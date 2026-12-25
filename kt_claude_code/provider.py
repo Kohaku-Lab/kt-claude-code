@@ -43,6 +43,7 @@ from kt_claude_code.live import (
 )
 from kt_claude_code.options import FOLDER_NOTE, StepSettings, build_options
 from kt_claude_code.session_file import SessionFile, SessionFiles
+from kt_claude_code.signs import Tries
 from kt_claude_code.stream import StepStream
 from kt_claude_code.transcript import (
     CONTINUE_PROMPT,
@@ -235,12 +236,13 @@ class ClaudeCodeProvider(BaseLLMProvider):
         """Stream one step with KT's retry and context-recovery policy."""
         current = messages
         attempt = 0
+        tries = Tries(self._retry_policy.max_retries)
         overflow = OverflowRecoveryState()
         replay = ReplayFilter()
         while True:
             replay.begin_attempt()
             try:
-                async with aclosing(self._one_step(current, tools)) as step:
+                async with aclosing(self._one_step(current, tools, tries)) as step:
                     async for chunk in step:
                         if text := replay.feed(chunk):
                             yield text
@@ -264,12 +266,16 @@ class ClaudeCodeProvider(BaseLLMProvider):
                         delay=delay,
                         error=str(exc),
                     )
+                    tries.step()
                     await asyncio.sleep(delay)
                     continue
                 raise
 
     async def _one_step(
-        self, messages: list[dict[str, Any]], tools: list[ToolSchema] | None
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[ToolSchema] | None,
+        tries: Tries,
     ) -> AsyncIterator[str]:
         """One model step on a live CLI process when one can continue, else a new one."""
         self._last_tool_calls = []
@@ -279,7 +285,7 @@ class ClaudeCodeProvider(BaseLLMProvider):
         telling = self._telling(messages, system, body, tools)
         pool = self._pool()
         if pool is None:
-            async with aclosing(self._oneshot_step(messages, telling)) as step:
+            async with aclosing(self._oneshot_step(messages, telling, tries)) as step:
                 async for text in step:
                     yield text
             return
@@ -291,7 +297,7 @@ class ClaudeCodeProvider(BaseLLMProvider):
             held = _Telling(*told, begins=telling.begins) if told else telling
             try:
                 async with aclosing(
-                    self._session_step(pool, session, prompt, body, held)
+                    self._session_step(pool, session, prompt, body, held, tries)
                 ) as step:
                     async for text in step:
                         yield text
@@ -299,7 +305,7 @@ class ClaudeCodeProvider(BaseLLMProvider):
             except _StaleSession as exc:
                 logger.debug("Parked Claude Code process failed", error=str(exc))
         async with aclosing(
-            self._fresh_step(pool, key, messages, body, telling)
+            self._fresh_step(pool, key, messages, body, telling, tries)
         ) as step:
             async for text in step:
                 yield text
@@ -326,6 +332,7 @@ class ClaudeCodeProvider(BaseLLMProvider):
         messages: list[dict[str, Any]],
         body: list[dict[str, Any]],
         telling: _Telling,
+        tries: Tries,
     ) -> AsyncIterator[str]:
         """Start a CLI on KT's history; it stays parked when it can continue."""
         plan = _plan(messages, telling)
@@ -364,7 +371,7 @@ class ClaudeCodeProvider(BaseLLMProvider):
         continues = bool(body) and body[-1]["role"] == "user"
         async with aclosing(
             self._session_step(
-                pool, session, plan.prompt, body, telling, reuse=continues
+                pool, session, plan.prompt, body, telling, tries, reuse=continues
             )
         ) as step:
             async for text in step:
@@ -377,12 +384,13 @@ class ClaudeCodeProvider(BaseLLMProvider):
         prompt: str | list[dict[str, Any]],
         body: list[dict[str, Any]],
         telling: _Telling,
+        tries: Tries,
         *,
         reuse: bool = True,
     ) -> AsyncIterator[str]:
         """Send ``prompt`` to a connected CLI, then park or close it."""
         names = _names(telling)
-        state = StepStream()
+        state = StepStream(tries)
         started = False
         completed = False
         try:
@@ -505,7 +513,7 @@ class ClaudeCodeProvider(BaseLLMProvider):
         self._last_assistant_extra_fields = fields
 
     async def _oneshot_step(
-        self, messages: list[dict[str, Any]], telling: _Telling
+        self, messages: list[dict[str, Any]], telling: _Telling, tries: Tries
     ) -> AsyncIterator[str]:
         """One step on a CLI that exits after it (``keep_alive`` 0)."""
         plan = _plan(messages, telling)
@@ -514,7 +522,7 @@ class ClaudeCodeProvider(BaseLLMProvider):
             """Another step is running on the file; it stays with that one."""
 
         file, prompt_path = await self._step_files(plan, telling, vacate)
-        state = StepStream()
+        state = StepStream(tries)
         try:
             options = self._options(plan, telling, file, prompt_path)
             async with self._slot():
