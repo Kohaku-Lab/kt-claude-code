@@ -130,6 +130,8 @@ class ClaudeCodeProvider(BaseLLMProvider):
         self._client_factory = client_factory or ClaudeSDKClient
         self._last_usage: dict[str, int] = {}
         self._last_assistant_extra_fields: dict[str, Any] = {}
+        # The seconds the CLI's cache lasts, once an answer told it.
+        self._cache_lasts: float | None = None
         self._workspace.sweep()
         self._reset_fork_state()
 
@@ -162,6 +164,14 @@ class ClaudeCodeProvider(BaseLLMProvider):
     async def discover_models(cls, backend: Any) -> list[Any]:
         """The models the signed-in CLI offers, for KT's provider-models list."""
         return await list_models(Workspace().cwd)
+
+    def cache_promise(self) -> float | None:
+        """Seconds a conversation stays in the cache; None before an answer told it."""
+        return self._cache_lasts
+
+    def cache_lifetime(self) -> float:
+        """Seconds after which nothing of a conversation is cached any more."""
+        return self._cache_lasts or super().cache_lifetime()
 
     def with_model(self, name: str) -> "ClaudeCodeProvider":
         """A sibling provider for another model, same settings and workspace."""
@@ -482,6 +492,7 @@ class ClaudeCodeProvider(BaseLLMProvider):
         calls, usage, fields = state.results()
         self._last_tool_calls = calls
         self._last_usage = usage
+        self._cache_lasts = state.cache_lasts or self._cache_lasts
         turn = record_turn(
             prompt,
             recorded,

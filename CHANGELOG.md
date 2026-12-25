@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.11
+
+- KohakuTerrarium 3.0 learns how long Claude Code's cache lasts: an hour within a
+  subscription, else five minutes, as every answer says. With that, **Compact while
+  idle** (Settings → Models) works with Claude Code too: a long conversation is
+  summarized shortly before the cache runs out, so coming back uses less of the plan.
+
 ## 0.4.10
 
 - While Claude writes a long tool call, KohakuTerrarium shows which tool it is and how

@@ -77,6 +77,29 @@ class TestOneStep:
         await provider.close()
         assert _leftovers(workspace) == []
 
+    async def test_the_cache_lasts_as_long_as_the_answers_say(self, workspace):
+        """KT would compact an idle conversation too late, or never."""
+
+        def answer(**written):
+            started, *others = message(text_events("ok"))
+            started.event["message"]["usage"]["cache_creation"] = written
+            return [started, *others, result()]
+
+        none = {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 0}
+        provider, _ = _provider(
+            workspace,
+            message(text_events("ok")) + [result()],
+            answer(**{**none, "ephemeral_1h_input_tokens": 90}),
+            answer(**none),
+            answer(ephemeral_5m_input_tokens=3, ephemeral_1h_input_tokens=90),
+        )
+        told = []
+        for _ in range(4):
+            await _step(provider, [{"role": "user", "content": "hello"}])
+            told.append(provider.cache_promise())
+        assert told == [None, 3600, 3600, 300]
+        assert provider.fork().cache_promise() == 300
+
     async def test_tool_step_resumes_history_and_returns_calls(self, workspace):
         blocks = thinking_events("plan", 0) + tool_events(
             "toolu_9", "weather", {"city": "Kyoto"}, 1

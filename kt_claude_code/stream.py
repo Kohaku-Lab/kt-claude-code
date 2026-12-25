@@ -36,6 +36,8 @@ from kt_claude_code.transcript import kt_tool_name
 
 # KohakuTerrarium 2.x takes the size of a call only.
 _TAKES_TEXT = "read" in inspect.signature(ToolCallProgress.update).parameters
+# The caches Claude writes to, by the name of their tokens in a usage: seconds.
+_CACHES = (("ephemeral_5m_input_tokens", 300.0), ("ephemeral_1h_input_tokens", 3600.0))
 
 
 class StepStream:
@@ -44,6 +46,8 @@ class StepStream:
     def __init__(self) -> None:
         self.blocks: dict[int, dict[str, Any]] = {}
         self.usage: dict[str, int] = {}
+        # How long the cache lasts that this step wrote to; None when it told none.
+        self.cache_lasts: float | None = None
         self.stop_reason = ""
         self.done = False
         self._message_open = False
@@ -119,9 +123,9 @@ class StepStream:
                 self.blocks, self._message_closed = {}, False
                 self._replay.begin_attempt()
             self._message_open = True
-            self.usage = merge_usage(
-                self.usage, (event.get("message") or {}).get("usage")
-            )
+            usage = (event.get("message") or {}).get("usage")
+            self.usage = merge_usage(self.usage, usage)
+            self.cache_lasts = _cache_lasts(usage) or self.cache_lasts
         elif etype == "content_block_start":
             idx = int(event.get("index", len(self.blocks)))
             self.blocks[idx] = normalise_started_block(
@@ -219,6 +223,14 @@ class StepStream:
                 "completion_tokens", 0
             )
         return usage
+
+
+def _cache_lasts(usage: Any) -> float | None:
+    """The shortest life of what a request wrote to the cache, None without any."""
+    written = usage.get("cache_creation") if isinstance(usage, dict) else None
+    if not isinstance(written, dict):
+        return None
+    return next((lasts for name, lasts in _CACHES if written.get(name)), None)
 
 
 def _block_type(block: Any) -> str:

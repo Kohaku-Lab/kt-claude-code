@@ -206,7 +206,9 @@ async def test_install_select_chat_with_tools_switch_and_uninstall(
 
     monkeypatch.setattr(provider_mod, "login_status", lambda: "signed in via test")
     monkeypatch.setenv("LC_ALL", "en_US.UTF-8")
-    assert doctor_cli(llm="claude-code/claude-code-haiku") == 0
+    # As a command it has no running loop of its own around it.
+    done = await asyncio.to_thread(doctor_cli, llm="claude-code/claude-code-haiku")
+    assert done == 0
     assert "backend status (claude-code)" in capsys.readouterr().out
 
     assert uninstall_package("kt-claude-code") is True

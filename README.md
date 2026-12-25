@@ -205,6 +205,12 @@ step replays them exactly, as long as the turn and the prompt before it are
 unchanged; an edited turn falls back to a plain conversion. With this, each
 step after the first reads almost all of its prompt from the cache.
 
+The CLI decides how long that cache lasts (an hour within a subscription's
+included usage, else five minutes) and every answer tells it. Versions newer
+than 0.4.10 pass it on (`cache_promise`), so that KohakuTerrarium 3.0 can
+compact a long conversation while it is idle, shortly before the cache runs
+out (Settings → Models → **Compact while idle**).
+
 These stored entries include what the CLI added, such as the working
 directory and the account context it shows the model.
 
