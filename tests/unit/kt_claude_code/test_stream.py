@@ -13,6 +13,7 @@ from claude_agent_sdk import (
 
 from kohakuterrarium.errors import LLMNotConfiguredError
 from kohakuterrarium.llm.recovery.errors import ErrorClass
+from kohakuterrarium.llm.stream.tool_progress import observe_tool_call_progress
 
 from kt_claude_code.errors import ClaudeCodeError
 from kt_claude_code.stream import StepStream
@@ -210,3 +211,18 @@ class TestFallbackAndErrors:
                 ]
             )
         assert exc.value.status_code == 408
+
+
+async def test_kt_hears_which_call_is_being_written():
+    heard = []
+
+    async def hear(report):
+        heard.append((report["name"], report["chars"]))
+
+    stream = StepStream()
+    with observe_tool_call_progress(hear):
+        for msg in message(tool_events("toolu_1", "write", {"content": "x" * 5000}, 0)):
+            stream.feed(msg)
+            await stream.report()
+    assert heard[0] == ("write", 0)
+    assert heard[-1][0] == "write" and heard[-1][1] > 5000

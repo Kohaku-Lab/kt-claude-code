@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.10
+
+- While Claude writes a long tool call, KohakuTerrarium shows which tool it is and how
+  far it is; on 3.0 also the file and the line. Before, nothing moved until the call
+  was complete. `CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING`, which it sets for this,
+  stays as you set it.
+
 ## 0.4.9
 
 - On KohakuTerrarium 3.0 a changed system prompt takes the place of the former one, so a

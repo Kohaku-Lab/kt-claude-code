@@ -45,16 +45,22 @@ FOLDER_NOTE = (
     "tools start in the one KohakuTerrarium gave them."
 )
 
+# The API holds back an argument until it is whole without it.
+PIECES = "CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING"
+
 
 def cli_env() -> dict[str, str]:
     """What the CLI's environment gets on top of KT's own.
 
     A KT that waits for a silent service itself shows the wait to the user, so
-    the CLI gives up early. A number the user set stays.
+    the CLI gives up early. A long tool call arrives in pieces while it is written.
+    What the user set stays.
     """
     env = dict(QUIET_ENV)
     if KT_WAITS and RETRIES not in os.environ:
         env[RETRIES] = CLI_RETRIES
+    if PIECES not in os.environ:
+        env[PIECES] = "1"
     return env
 
 

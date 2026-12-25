@@ -384,6 +384,7 @@ class ClaudeCodeProvider(BaseLLMProvider):
                         async for msg in stream:
                             started = True
                             text = state.feed(msg)
+                            await state.report()
                             if text:
                                 yield text
                             if state.done:
@@ -514,6 +515,7 @@ class ClaudeCodeProvider(BaseLLMProvider):
                     try:
                         async for msg in stream:
                             text = state.feed(msg)
+                            await state.report()
                             if text:
                                 yield text
                             if state.done:

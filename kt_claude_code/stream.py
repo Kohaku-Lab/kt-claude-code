@@ -4,6 +4,7 @@ Text is taken only from partial-message stream events, so error text the CLI
 reports as an assistant message never reaches the conversation.
 """
 
+import inspect
 from types import SimpleNamespace
 from typing import Any
 
@@ -28,9 +29,13 @@ from kohakuterrarium.llm.base import NativeToolCall
 from kohakuterrarium.llm.openai.sanitize import strip_surrogates
 from kohakuterrarium.llm.stream.replay import ReplayFilter
 from kohakuterrarium.llm.stream.segments import inject_anthropic_segments
+from kohakuterrarium.llm.stream.tool_progress import ToolCallProgress
 
 from kt_claude_code.errors import error_from_result
 from kt_claude_code.transcript import kt_tool_name
+
+# KohakuTerrarium 2.x takes the size of a call only.
+_TAKES_TEXT = "read" in inspect.signature(ToolCallProgress.update).parameters
 
 
 class StepStream:
@@ -44,6 +49,9 @@ class StepStream:
         self._message_open = False
         self._message_closed = False
         self._replay = ReplayFilter()
+        self._progress = ToolCallProgress()
+        # Index of the block that the newest message wrote on.
+        self._written: int | None = None
         self._error_kind: str | None = None
         self._error_text = ""
         self._rate_limit_note = ""
@@ -86,6 +94,20 @@ class StepStream:
                 self._result(msg)
         return ""
 
+    async def report(self) -> None:
+        """Tell KT which tool call is being written and what it says so far.
+
+        Call it after each message, in the task that reads the stream.
+        """
+        index, self._written = self._written, None
+        block = self.blocks.get(index) if index is not None else None
+        if block is None or block.get("type") != "tool_use":
+            return
+        said = block.get("_partial_json", "")
+        more = {"read": lambda: said} if _TAKES_TEXT else {}
+        name = kt_tool_name(str(block.get("name") or ""))
+        await self._progress.update(index, name, len(said), **more)
+
     def _event(self, event: dict[str, Any]) -> str:
         etype = event.get("type")
         if etype == "message_start":
@@ -105,10 +127,12 @@ class StepStream:
             self.blocks[idx] = normalise_started_block(
                 block_to_dict(event.get("content_block"))
             )
+            self._written = idx
         elif etype == "content_block_delta":
             idx = int(event.get("index", len(self.blocks)))
             delta = SimpleNamespace(**(event.get("delta") or {}))
             piece = apply_delta(self.blocks.setdefault(idx, {}), delta)
+            self._written = idx
             return self._replay.feed(strip_surrogates(piece)) if piece else ""
         elif etype == "message_delta":
             delta = event.get("delta") or {}
