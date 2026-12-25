@@ -32,10 +32,12 @@ from kohakuterrarium.llm.stream.segments import inject_anthropic_segments
 from kohakuterrarium.llm.stream.tool_progress import ToolCallProgress
 
 from kt_claude_code.errors import error_from_result
+from kt_claude_code.signs import thinks, works
 from kt_claude_code.transcript import kt_tool_name
 
 # KohakuTerrarium 2.x takes the size of a call only.
 _TAKES_TEXT = "read" in inspect.signature(ToolCallProgress.update).parameters
+_THINKING = ("thinking", "redacted_thinking")
 # The caches Claude writes to, by the name of their tokens in a usage: seconds.
 _CACHES = (("ephemeral_5m_input_tokens", 300.0), ("ephemeral_1h_input_tokens", 3600.0))
 
@@ -114,6 +116,7 @@ class StepStream:
 
     def _event(self, event: dict[str, Any]) -> str:
         etype = event.get("type")
+        works()
         if etype == "message_start":
             if self._message_closed and self.stop_reason:
                 self.done = True
@@ -131,6 +134,8 @@ class StepStream:
             self.blocks[idx] = normalise_started_block(
                 block_to_dict(event.get("content_block"))
             )
+            if self.blocks[idx].get("type") in _THINKING:
+                thinks()
             self._written = idx
         elif etype == "content_block_delta":
             idx = int(event.get("index", len(self.blocks)))

@@ -226,3 +226,16 @@ async def test_kt_hears_which_call_is_being_written():
             await stream.report()
     assert heard[0] == ("write", 0)
     assert heard[-1][0] == "write" and heard[-1][1] > 5000
+
+
+async def test_kt_hears_that_claude_thinks_before_the_first_word():
+    signs = pytest.importorskip("kohakuterrarium.llm.stream.signs")
+    heard = []
+    stream = StepStream()
+    with signs.observe_signs(heard.append):
+        for msg in message([*thinking_events("hm", 0), *text_events("Done.", 1)]):
+            before = list(heard)
+            if stream.feed(msg):
+                break
+    assert before[0] is signs.Sign.WORKS
+    assert signs.Sign.THINKS in before

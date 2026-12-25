@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.12
+
+- While nothing has been answered yet, KohakuTerrarium 3.0 says that Claude is thinking or
+  that the service is at work, with the time. Before, it said only that the service had the
+  request and had not begun to answer.
+
 ## 0.4.11
 
 - KohakuTerrarium 3.0 learns how long Claude Code's cache lasts: an hour within a
