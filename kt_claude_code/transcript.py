@@ -466,19 +466,17 @@ def _without_cli_results(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _without_stale_markers(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """``entries`` with deferred-call markers only for calls that wait for a result.
+    """``entries`` without deferred-call markers of calls that are not in them.
 
-    The CLI resumes at the last marker it finds. When that call is no longer in
-    the transcript, as after a compaction, or has its result, it says "Continue
-    from where you left off." to the model itself, and KT's message goes unread.
+    The CLI resumes at the last marker it finds. When a compaction took that call
+    away, it says "Continue from where you left off." to the model itself, and
+    KT's message goes unread.
     """
     calls = {b.get("id") for b in _entry_blocks(entries, "assistant", "tool_use")}
-    results = _entry_blocks(entries, "user", "tool_result")
-    waiting = calls - {b.get("tool_use_id") for b in results}
     return [
         e
         for e in entries
-        if not _is_deferred(e) or e["attachment"].get("toolUseID") in waiting
+        if not _is_deferred(e) or e["attachment"].get("toolUseID") in calls
     ]
 
 

@@ -302,8 +302,10 @@ class TestReplay:
         # The stored record is not mutated by the rewrite.
         assert HELLO_TURN["entries"][0]["sessionId"] == "old"
 
-    @pytest.mark.parametrize("named", ["gone", "c1"], ids=["compacted", "answered"])
-    def test_a_marker_of_a_call_that_waits_for_nothing_is_not_replayed(self, named):
+    @pytest.mark.parametrize(
+        ("named", "kept"), [("gone", []), ("c1", ["d1"])], ids=["compacted", "there"]
+    )
+    def test_a_marker_goes_with_the_call_it_names(self, named, kept):
         # The CLI resumes at such a marker, and never reads the user's next words.
         asked = [
             _cli("user", "go", uid="u1"),
@@ -335,8 +337,7 @@ class TestReplay:
             ]
         )
         assert plan.prompt == "read this"
-        uuids = [e["uuid"] for e in entries]
-        assert "r1" in uuids and uuids[-2:] == ["u2", "r2"]
+        assert [e["uuid"] for e in entries][-2 - len(kept) :] == ["u2", *kept, "r2"]
 
     def test_edited_reply_falls_back_to_plain_entries(self):
         _plan, entries = _entries(

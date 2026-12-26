@@ -2,9 +2,8 @@
 
 ## 0.4.14
 
-- After a compaction, and after an answer with several tool calls, Claude Code could go on
-  by itself with "Continue from where you left off." and leave your message unread, so the
-  answer was one to nothing. Now it answers what you wrote.
+- After a compaction Claude Code could go on by itself with "Continue from where you left
+  off." and leave your message unread. Now it answers what you wrote.
 
 ## 0.4.13
 
