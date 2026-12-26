@@ -1,5 +1,7 @@
 """Unit tests for ``kt_claude_code.transcript``."""
 
+import pytest
+
 from kt_claude_code.transcript import (
     CONTINUE_PROMPT,
     START_TEXT,
@@ -299,6 +301,42 @@ class TestReplay:
         assert {e["sessionId"] for e in entries} == {"new"}
         # The stored record is not mutated by the rewrite.
         assert HELLO_TURN["entries"][0]["sessionId"] == "old"
+
+    @pytest.mark.parametrize("named", ["gone", "c1"], ids=["compacted", "answered"])
+    def test_a_marker_of_a_call_that_waits_for_nothing_is_not_replayed(self, named):
+        # The CLI resumes at such a marker, and never reads the user's next words.
+        asked = [
+            _cli("user", "go", uid="u1"),
+            _cli("assistant", [_tool_use("c1")], uid="r1"),
+        ]
+        told = [
+            _cli("user", "and now?", uid="u2"),
+            _cli("attachment", uid="d1", attachment=_deferred(named)),
+            _cli("assistant", [{"type": "text", "text": "Done"}], uid="r2"),
+        ]
+        plan, entries = _entries(
+            [
+                {"role": "user", "content": "go"},
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [_call("c1")],
+                    TURN_KEY: record_turn("go", asked),
+                },
+                {"role": "tool", "tool_call_id": "c1", "content": "sunny"},
+                {"role": "assistant", "content": "It is sunny"},
+                {"role": "user", "content": "and now?"},
+                {
+                    "role": "assistant",
+                    "content": "Done",
+                    TURN_KEY: record_turn("and now?", told),
+                },
+                {"role": "user", "content": "read this"},
+            ]
+        )
+        assert plan.prompt == "read this"
+        uuids = [e["uuid"] for e in entries]
+        assert "r1" in uuids and uuids[-2:] == ["u2", "r2"]
 
     def test_edited_reply_falls_back_to_plain_entries(self):
         _plan, entries = _entries(
